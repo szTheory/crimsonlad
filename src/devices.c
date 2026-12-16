@@ -4,8 +4,9 @@
 #include <string.h>
 
 enum {
-    VIP_CHARACTER_BASE = 0x06000,
-    VIP_CHARACTER_END = 0x08000,
+    VIP_VRM_END = 0x20000,
+    VIP_VRM_BANK_MASK = 0x7fff,
+    VIP_CHARACTER_OFFSET = 0x6000,
     VIP_WORLD_BASE = 0x3d800,
     VIP_WORLD_END = VIP_WORLD_BASE + 2u * CL_VIP_WORLD_WORDS,
     VIP_PENDING = 0x5f800,
@@ -32,14 +33,16 @@ enum {
 static bool framebuffer(uint32_t address, unsigned width)
 {
     return (width == 1 || width == 2 || width == 4) &&
-           address < 0x20000u && (address & 0x7fffu) <= 0x6000u - width;
+           address < VIP_VRM_END &&
+           (address & VIP_VRM_BANK_MASK) <= VIP_CHARACTER_OFFSET - width;
 }
 
-/* The first character bank shares VRM with, and sits between, framebuffers. */
+/* The last 8 KiB of each direct VRM bank holds character data. */
 static bool character_halfword(uint32_t address, unsigned width)
 {
     return width == 2 && (address & 1u) == 0 &&
-           address >= VIP_CHARACTER_BASE && address < VIP_CHARACTER_END;
+           address < VIP_VRM_END &&
+           (address & VIP_VRM_BANK_MASK) >= VIP_CHARACTER_OFFSET;
 }
 
 /* CPU halfword access to the world table. This VIP does not perform drawing. */

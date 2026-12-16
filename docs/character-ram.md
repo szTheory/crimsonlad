@@ -1,38 +1,53 @@
 # Character RAM halfword access
 
-The shared core supports aligned CPU halfword reads and writes to the first
-VIP character RAM bank, `0x00006000–0x00007fff`. Nintendo maps that window to
-an 8 KiB block of VRM and documents two-byte software VRM reads and writes
-through the VIP. At hardware reset, display, sync, refresh and drawing are
-disabled. The verified behavior is immediate storage and readback before
-display or drawing setup. The hardware map and idle-access rules are on scan
-pages 76–79 and 130–132.
+The shared core supports aligned CPU halfword reads and writes in all four
+direct VIP character RAM windows.
+
+| Bank | Byte range | Last aligned halfword |
+| --- | --- | --- |
+| 0 | `0x00006000–0x00007fff` | `0x00007ffe` |
+| 1 | `0x0000e000–0x0000ffff` | `0x0000fffe` |
+| 2 | `0x00016000–0x00017fff` | `0x00017ffe` |
+| 3 | `0x0001e000–0x0001ffff` | `0x0001fffe` |
+
+Nintendo maps these windows to four distinct 8 KiB areas of VRM and
+documents two-byte software reads and writes through the VIP. The verified
+case is immediate storage and readback before display or drawing setup.
+The manual covers the map on scan pages 76–79 and reset and CPU access
+on pages 130–132. Address remaps, other access widths, timing and retention
+are outside the verified behavior.
 [Nintendo Virtual Boy Development Manual, Revision C](https://cdn3.guidessimo.com/view/1144/1144575-virtual_boy.pdf)
 
-`tools/check.sh` runs an authored cartridge from normal reset. It writes
-`0x5aa5`, reads it back, stores zero to the same address and verifies the
-clear. A second run redirects the clear to the next halfword and checks
-that the guest halts at the failed comparison. The device test also checks
-the last halfword, the framebuffers on both sides and rejected accesses
-outside this slice.
+`tools/check.sh` boots an authored cartridge from reset. It writes a
+distinct nonzero value to each bank, reads them all back, clears bank 1
+and verifies all four again. A second run redirects the clear to the
+next halfword. The guest must halt at the failed comparison before
+writing the pass signature. The device test also checks both ends of
+each bank, neighboring framebuffers and refused accesses.
 
 ## Replay the pinned demo
 
-Use the download and SHA-256 check in [VIP world table access](vip-store.md).
-In that procedure, use v0.4 revision `79f2079e480d33827203fd052e2c8e6477d7d547`
-as the archived baseline instead of v0.3, and compile the same replay probe
-against the baseline and current sources. It starts at cartridge reset and
-uses at most 4,000,000 guest clocks and a five-second process watchdog.
+Use the [VIP world table replay procedure](vip-store.md#replay-the-pinned-demo)
+with the clean v0.5 revision `17a136951a8b332b2a955b2b5ff13a9b2e2a043e` in
+place of the v0.3 revision. The procedure checks the cartridge digest and
+builds the same probe against the baseline and current source. Each run
+starts from normal reset and is bounded by 4,000,000 guest clocks and a
+five-second process watchdog.
 
 | Core | First unmapped halfword store | PC | Instruction | Guest clocks |
-| --- | --- | --- | --- | ---: |
-| v0.4 | `00006000` ← `0000` | `07000062` | `d404 0000` | 361,586 |
-| With first bank | `0000e000` ← `0000` | `07000062` | `d404 0000` | 492,658 |
+| --- | --- | --- | --- | --- |
+| v0.5 | `0000e000` ← `0000` (character RAM bank 1) | `07000062` | `d404 0000` | 492,658 |
+| With all four direct banks | `0005f842` ← `0001` (XPCTRL) | `07000094` | `d483 0042` | 787,586 |
 
-At both stops, r4 supplies the effective address, r0 supplies zero, the
-displacement is zero and VIP display control is zero. Inspect these values
-after `cl_run` returns. To observe retirement directly, run the corrected
-core for 361,586 clocks and check PC `07000066` and a successful halfword
-read of zero at `00006000`. Resume with the remaining 3,638,414 clocks
-under the same process watchdog. The next stop agrees with uninterrupted
-replay, at the start of the second character RAM bank.
+To inspect the baseline after `cl_run`, check that r4 holds `0000e000`
+and r0 is zero. The corrected stop uses r3=`0005f800` plus displacement
+`0042` and the low halfword of r4=`0001`. VIP display control reads zero
+at both stops.
+
+To observe retirement on the corrected core, split the probe's
+`cl_run` call into 492,658 clocks and the remaining 3,507,342 clocks,
+under the same watchdog. At the split, expect `CL_RUN_BUDGET`,
+PC `07000066` and a successful aligned halfword read of zero at
+`0000e000`. After resuming, expect the same XPCTRL stop as in the
+uninterrupted run. This establishes guest progress beyond the startup
+clear loop, before display setup.

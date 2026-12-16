@@ -169,27 +169,45 @@ static const uint8_t world_cartridge[VIP_WITNESS_ROM_SIZE] = {
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10) /* Reset jumps to offset 0. */
 };
 enum {
-    CHARACTER_CLEAR_DISPLACEMENT = 0x18,
-    CHARACTER_CLEAR_FAILURE = 0x22
+    CHARACTER_CLEAR_DISPLACEMENT = 0x6a,
+    CHARACTER_CLEAR_FAILURE = 0x74
 };
 
+/* MOVHI/ORI form a full bank address. A separate ORI seeds its expected value. */
+#define CHARACTER_SETUP(high, low, base, reg, value) \
+    WORD(0xbc00 | ((base) << 5)), WORD(high), \
+    WORD(0xb000 | ((base) << 5) | (base)), WORD(low), \
+    WORD(0xb000 | ((reg) << 5)), WORD(value)
+/* LD.H to r9, then CMP and BE over the failure HALT. */
+#define CHARACTER_COMPARE(base, expected) \
+    WORD(0xc520 | (base)), WORD(0x0000), \
+    WORD(0x0d20 | (expected)), WORD(0x8404), WORD(0x6800)
 static const uint8_t character_cartridge[VIP_WITNESS_ROM_SIZE] = {
-    WORD(0xb020), WORD(0x6000), /* ORI 6000, r0, r1 (character RAM) */
-    WORD(0xb040), WORD(0x5aa5), /* ORI 5aa5, r0, r2 */
-    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] */
-    WORD(0xc461), WORD(0x0000), /* LD.H 0[r1], r3 */
-    WORD(0x0c62), WORD(0x8404), /* CMP r2, r3; BE +4 */
-    WORD(0x6800),              /* HALT on mismatch */
-    WORD(0xd401),              /* ST.H r0, 0[r1] */
+    CHARACTER_SETUP(0, 0x6000, 1, 5, 0x5aa5),
+    CHARACTER_SETUP(0, 0xe000, 2, 6, 0x316b),
+    CHARACTER_SETUP(1, 0x6000, 3, 7, 0x427c),
+    CHARACTER_SETUP(1, 0xe000, 4, 8, 0x538d),
+    WORD(0xd4a1), WORD(0x0000), /* ST.H r5, 0[r1] */
+    WORD(0xd4c2), WORD(0x0000), /* ST.H r6, 0[r2] */
+    WORD(0xd4e3), WORD(0x0000), /* ST.H r7, 0[r3] */
+    WORD(0xd504), WORD(0x0000), /* ST.H r8, 0[r4] */
+    CHARACTER_COMPARE(1, 5),
+    CHARACTER_COMPARE(2, 6),
+    CHARACTER_COMPARE(3, 7),
+    CHARACTER_COMPARE(4, 8),
+    WORD(0xd402),              /* ST.H r0, 0[r2] */
     [CHARACTER_CLEAR_DISPLACEMENT] = WORD(0x0000),
-    WORD(0xc461), WORD(0x0000), /* LD.H 0[r1], r3 */
-    WORD(0x0c60), WORD(0x8404), /* CMP r0, r3; BE +4 */
-    [CHARACTER_CLEAR_FAILURE] = WORD(0x6800),
+    CHARACTER_COMPARE(2, 0),
+    CHARACTER_COMPARE(1, 5),
+    CHARACTER_COMPARE(3, 7),
+    CHARACTER_COMPARE(4, 8),
     WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
-    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] (pass signature) */
+    WORD(0xd4a1), WORD(0x0000), /* ST.H r5, 0[r1] (pass signature) */
     WORD(0x6800),
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10) /* Reset jumps to offset 0. */
 };
+#undef CHARACTER_COMPARE
+#undef CHARACTER_SETUP
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -256,25 +274,38 @@ static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNES
         return false;
     }
 
-    uint32_t value;
-    assert(cl_devices_write(&m->devices, 0x7ffe, 2, 0xabcd));
-    assert(cl_devices_read(&m->devices, 0x7ffe, 2, &value) && value == 0xabcd);
-    assert(cl_devices_read(&m->devices, 0x6000, 2, &value) && value == 0x5aa5);
-    assert(cl_devices_write(&m->devices, 0x5ffe, 2, 0x1234));
-    assert(cl_devices_write(&m->devices, 0x8000, 2, 0x5678));
-    assert(cl_devices_read(&m->devices, 0x5ffe, 2, &value) && value == 0x1234);
-    assert(cl_devices_read(&m->devices, 0x8000, 2, &value) && value == 0x5678);
+    static const struct {
+        uint32_t address;
+        uint32_t expected;
+    } boundaries[] = {
+        {0x00000, 0x1111}, {0x05ffe, 0x2222}, {0x06000, 0xa105}, {0x07ffe, 0xfedc},
+        {0x08000, 0x3333}, {0x0dffe, 0x4444}, {0x0e000, 0xa206}, {0x0fffe, 0xabcd},
+        {0x10000, 0x5555}, {0x15ffe, 0x6666}, {0x16000, 0xa307}, {0x17ffe, 0x9876},
+        {0x18000, 0x7777}, {0x1dffe, 0x8888}, {0x1e000, 0xa408}, {0x1fffe, 0xcdef}
+    };
+    for (size_t i = 0; i < sizeof(boundaries) / sizeof(boundaries[0]); ++i) {
+        assert(cl_devices_write(&m->devices, boundaries[i].address, 2, boundaries[i].expected));
+    }
+    for (size_t i = 0; i < sizeof(boundaries) / sizeof(boundaries[0]); ++i) {
+        uint32_t value;
+        assert(cl_devices_read(&m->devices, boundaries[i].address, 2, &value));
+        assert(value == boundaries[i].expected);
+    }
 
     static const struct {
         uint32_t address;
         unsigned width;
     } unmapped[] = {
-        {0x6000, 1}, {0x6000, 4}, {0x6001, 2}, {0x7fff, 2},
-        {0x5ffe, 4}, {0xe000, 2}, {0x16000, 2}, {0x1e000, 2}, {0x78000, 2}
+        {0x05ffe, 4}, {0x06000, 1}, {0x06000, 4}, {0x06001, 2}, {0x07fff, 2},
+        {0x0dffe, 4}, {0x0e000, 1}, {0x0e000, 4}, {0x0e001, 2}, {0x0ffff, 2},
+        {0x15ffe, 4}, {0x16000, 1}, {0x16000, 4}, {0x16001, 2}, {0x17fff, 2},
+        {0x1dffe, 4}, {0x1e000, 1}, {0x1e000, 4}, {0x1e001, 2}, {0x1ffff, 2},
+        {0x20000, 2}, {0x78000, 2}
     };
     for (size_t i = 0; i < sizeof(unmapped) / sizeof(unmapped[0]); ++i) {
         const uint32_t address = unmapped[i].address;
         const unsigned width = unmapped[i].width;
+        uint32_t value;
         assert(!cl_devices_read(&m->devices, address, width, &value));
         assert(!cl_devices_write(&m->devices, address, width, 0xffff));
     }
