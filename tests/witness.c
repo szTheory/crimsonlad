@@ -71,8 +71,12 @@ int main(void)
     assert(m.cpu.pc == CL_RESET_PC && m.cpu.psw == 0x8000u);
     assert(cl_run(&m, 0) == CL_RUN_BUDGET && m.cpu.pc == CL_RESET_PC);
     assert(cl_run(&m, 1) == CL_RUN_BUDGET);
+    assert(m.cpu.pc == CL_RESET_PC);
+    assert(cl_run(&m, 2) == CL_RUN_BUDGET);
     assert(m.cpu.pc == UINT32_C(0xfffffc00));
-    assert(cl_run(&m, WITNESS_CLOCKS - 1) == CL_RUN_BUDGET);
+    assert(cl_run(&m, 11) == CL_RUN_BUDGET && m.wram[4] == 0);
+    assert(cl_run(&m, 1) == CL_RUN_BUDGET && m.wram[4] == 0xbe);
+    assert(cl_run(&m, WITNESS_CLOCKS - 15) == CL_RUN_BUDGET);
     check_witness(&m);
 
     assert(cl_load(&m, variant, CL_ROM_MIN + 1) == CL_CART_UNSUPPORTED);
@@ -87,7 +91,7 @@ int main(void)
     variant[CL_ROM_MIN - 15] = 0x6c;
     assert(cl_load(&m, variant, CL_ROM_MIN) == CL_CART_OK);
     assert(cl_run(&m, WITNESS_CLOCKS) == CL_RUN_UNSUPPORTED_OPCODE);
-    assert(m.cpu.pc == CL_RESET_PC && m.clock == 0 && m.wram[4] == 0);
+    assert(m.cpu.pc == CL_RESET_PC && m.clock == 1 && m.wram[4] == 0);
     assert(cl_run(&m, WITNESS_CLOCKS) == CL_RUN_UNSUPPORTED_OPCODE);
 
     m = (cl_machine){0};

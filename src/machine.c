@@ -103,24 +103,41 @@ static bool branch_taken(const cl_cpu *cpu, uint32_t condition)
     return taken != ((condition & 8u) != 0);
 }
 
-static void execute(cl_machine *m)
+static bool begin_instruction(cl_machine *m)
+{
+    cl_cpu *cpu = &m->cpu;
+    uint32_t instruction;
+    uint32_t operand = 0;
+    if (!read_bus(m, cpu->pc, 2, &instruction) ||
+        ((instruction >> 10) >= 0x28u && !read_bus(m, cpu->pc + 2, 2, &operand))) {
+        m->stop = CL_RUN_UNMAPPED_BUS;
+        return false;
+    }
+    cpu->instruction = (uint16_t)instruction;
+    cpu->operand = (uint16_t)operand;
+    const uint32_t op = instruction >> 10;
+    if ((instruction >> 13) == 4)
+        cpu->cycles_left = branch_taken(cpu, (instruction >> 9) & 15u) ? 3u : 1u;
+    else if (op == 0x06u || op == 0x2au || op == 0x2bu)
+        cpu->cycles_left = 3;
+    else if (op >= 0x30u && op <= 0x37u && (op & 3u) != 2u)
+        cpu->cycles_left = (op & 3u) == 3u ? 4u : 3u;
+    else
+        cpu->cycles_left = 1;
+    return true;
+}
+
+static void retire_instruction(cl_machine *m)
 {
     cl_cpu *cpu = &m->cpu;
     const uint32_t pc = cpu->pc;
-    uint32_t instruction;
-    if (!read_bus(m, pc, 2, &instruction)) {
-        m->stop = CL_RUN_UNMAPPED_BUS;
-        return;
-    }
+    const uint32_t instruction = cpu->instruction;
+    const uint32_t operand = cpu->operand;
     uint32_t next = pc + 2;
-    unsigned cost = 1;
     if ((instruction >> 13) == 4) {
-        if (branch_taken(cpu, (instruction >> 9) & 15u)) {
+        if (branch_taken(cpu, (instruction >> 9) & 15u))
             next = pc + extend_sign(instruction & 0x1feu, 0x100u);
-            cost = 3;
-        }
         cpu->pc = next;
-        cpu->cycles_left = cost;
         return;
     }
 
@@ -129,14 +146,8 @@ static void execute(cl_machine *m)
     const uint32_t r2 = (instruction >> 5) & 31u;
     const uint32_t a = cpu->regs[r1];
     const uint32_t b = cpu->regs[r2];
-    uint32_t operand = 0;
-    if (op >= 0x28u) {
-        if (!read_bus(m, next, 2, &operand)) {
-            m->stop = CL_RUN_UNMAPPED_BUS;
-            return;
-        }
+    if (op >= 0x28u)
         next += 2;
-    }
     uint32_t result = b;
     bool write_register = true;
     switch (op) {
@@ -144,7 +155,7 @@ static void execute(cl_machine *m)
     case 0x01: result = add(cpu, b, a); break;
     case 0x02: result = subtract(cpu, b, a); break;
     case 0x03: (void)subtract(cpu, b, a); break;
-    case 0x06: next = a & ~UINT32_C(1); cost = 3; break;
+    case 0x06: next = a & ~UINT32_C(1); break;
     case 0x0c: result = logic(cpu, b | a); break;
     case 0x0d: result = logic(cpu, b & a); break;
     case 0x0e: result = logic(cpu, b ^ a); break;
@@ -161,7 +172,6 @@ static void execute(cl_machine *m)
             cpu->regs[31] = next;
         next = pc + extend_sign(displacement, UINT32_C(0x02000000));
         write_register = false;
-        cost = 3;
         break;
     }
     case 0x2c: result = logic(cpu, a | operand); break;
@@ -182,7 +192,6 @@ static void execute(cl_machine *m)
         if (!store && width < 4)
             result = extend_sign(result, width == 1 ? 0x80u : 0x8000u);
         write_register = !store;
-        cost = width == 4 ? 4u : 3u;
         break;
     }
     default:
@@ -192,7 +201,6 @@ static void execute(cl_machine *m)
     if (write_register && r2 != 0)
         cpu->regs[r2] = result;
     cpu->pc = next;
-    cpu->cycles_left = cost;
 }
 
 cl_cart_result cl_load(cl_machine *m, const uint8_t *rom, size_t length)
@@ -225,14 +233,15 @@ cl_run_result cl_run(cl_machine *m, uint32_t cycles)
                 m->clock += cycles;
                 break;
             }
-            execute(m);
-            if (m->stop != CL_RUN_BUDGET)
+            if (!begin_instruction(m))
                 break;
         }
         const unsigned count = cycles < m->cpu.cycles_left ? cycles : m->cpu.cycles_left;
         m->cpu.cycles_left -= count;
         cycles -= count;
         m->clock += count;
+        if (m->cpu.cycles_left == 0)
+            retire_instruction(m);
     }
     return m->stop;
 }

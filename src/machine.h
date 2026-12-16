@@ -29,6 +29,8 @@ typedef struct {
     uint32_t regs[32];
     uint32_t pc;
     uint32_t psw;
+    uint16_t instruction;
+    uint16_t operand;
     unsigned cycles_left;
     bool halted;
 } cl_cpu;
@@ -46,8 +48,9 @@ typedef struct {
  * ROM until the next successful load. Rejected loads preserve machine state. */
 cl_cart_result cl_load(cl_machine *machine, const uint8_t *rom, size_t length);
 void cl_reset(cl_machine *machine);
-/* Advance by up to this many 20 MHz guest cycles. A guest fault stays latched
- * with its instruction PC until reset. HALT leaves the guest clock running. */
+/* Advance by up to this many 20 MHz guest cycles. Instructions commit on
+ * retirement. A guest fault keeps its instruction PC until reset. HALT leaves
+ * the guest clock running. */
 cl_run_result cl_run(cl_machine *machine, uint32_t cycles);
 const char *cl_cart_result_name(cl_cart_result result);
 const char *cl_run_result_name(cl_run_result result);
