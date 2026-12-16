@@ -163,6 +163,12 @@ static void retire_instruction(cl_machine *m)
     case 0x10: result = extend_sign(r1, 16); break;
     case 0x11: result = add(cpu, b, extend_sign(r1, 16)); break;
     case 0x13: (void)subtract(cpu, b, extend_sign(r1, 16)); break;
+    case 0x15: {
+        const bool carry = r1 != 0 && ((b >> (r1 - 1u)) & 1u) != 0;
+        result = b >> r1;
+        set_flags(cpu, result, false, carry);
+        break;
+    }
     case 0x1a: cpu->halted = true; break;
     case 0x28: result = a + extend_sign(operand, 0x8000u); break;
     case 0x29: result = add(cpu, a, extend_sign(operand, 0x8000u)); break;

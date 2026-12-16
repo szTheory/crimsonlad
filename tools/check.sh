@@ -11,6 +11,8 @@ set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wstrict-prototypes -Isrc -Ifixtures -isystem third_party
 "$compiler" "$@" -O2 src/machine.c src/devices.c tests/witness.c -o "$scratch/witness"
 "$scratch/witness"
+"$compiler" "$@" -O2 src/machine.c src/devices.c tests/shr.c -o "$scratch/shr"
+"$scratch/shr"
 "$compiler" "$@" -O2 src/machine.c src/devices.c fixtures/diagnostic.c tests/devices.c -o "$scratch/devices"
 "$scratch/devices"
 "$compiler" "$@" -O2 src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tests/libretro.c -o "$scratch/libretro"
