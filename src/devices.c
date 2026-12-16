@@ -22,6 +22,7 @@ enum {
     VIP_DRAW_RESET = 0x0001,
     VIP_DRAW_INTERRUPTS = 0xe000, /* TIMEERR, XPEND and SBHIT. */
     VIP_GPLT0 = 0x5f860,
+    VIP_GPLT1 = 0x5f862,
     VIP_PALETTE_FIELDS = 0x00fc, /* Two bits each for character pixel codes 1–3. */
     VIP_GAME_START = 0x0008,
     VIP_FRAME_START = 0x0010,
@@ -101,6 +102,7 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
     case VIP_REST: vip->rest_duration = (uint8_t)value; return true;
     case VIP_REPEAT: vip->repeats = (uint8_t)(value & 15u); return true;
     case VIP_GPLT0: vip->gplt0 = (uint8_t)(value & VIP_PALETTE_FIELDS); return true;
+    case VIP_GPLT1: vip->gplt1 = (uint8_t)(value & VIP_PALETTE_FIELDS); return true;
     case VIP_DRAW_CONTROL:
         /* The drawing unit is idle. Only the reset strobe is modeled. */
         if ((uint16_t)value == 0)
@@ -250,6 +252,10 @@ bool cl_devices_read(const cl_devices *d, uint32_t address, unsigned width,
     }
     if (address == VIP_GPLT0 && width == 2) {
         *value = d->vip.gplt0;
+        return true;
+    }
+    if (address == VIP_GPLT1 && width == 2) {
+        *value = d->vip.gplt1;
         return true;
     }
     if (address < VSU_BASE) {
