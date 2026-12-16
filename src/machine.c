@@ -1,0 +1,259 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include "machine.h"
+
+#include <string.h>
+
+#define ADDRESS_MASK UINT32_C(0x07ffffff)
+#define FLAG_Z UINT32_C(1)
+#define FLAG_S UINT32_C(2)
+#define FLAG_OV UINT32_C(4)
+#define FLAG_CY UINT32_C(8)
+#define SIGN_BIT UINT32_C(0x80000000)
+
+static uint32_t extend_sign(uint32_t value, uint32_t sign)
+{
+    return (value ^ sign) - sign;
+}
+
+static bool read_bus(const cl_machine *m, uint32_t address, unsigned width,
+                     uint32_t *value)
+{
+    const uint32_t physical = address & ADDRESS_MASK;
+    const uint8_t *bytes;
+    uint32_t mask;
+    switch (physical >> 24) {
+    case 5:
+        bytes = m->wram;
+        mask = CL_WRAM_SIZE - 1;
+        break;
+    case 7:
+        bytes = m->rom;
+        mask = m->rom_mask;
+        break;
+    default:
+        return false;
+    }
+    *value = 0;
+    for (unsigned byte = 0; byte < width; ++byte)
+        *value |= (uint32_t)bytes[(physical + byte) & mask] << (8u * byte);
+    return true;
+}
+
+static bool write_bus(cl_machine *m, uint32_t address, unsigned width,
+                      uint32_t value)
+{
+    if (((address & ADDRESS_MASK) >> 24) != 5)
+        return false;
+    for (unsigned byte = 0; byte < width; ++byte)
+        m->wram[(address + byte) & (CL_WRAM_SIZE - 1)] = (uint8_t)(value >> (8u * byte));
+    return true;
+}
+
+static void set_flags(cl_cpu *cpu, uint32_t result, bool overflow, bool carry)
+{
+    cpu->psw &= ~(FLAG_Z | FLAG_S | FLAG_OV | FLAG_CY);
+    if (result == 0)
+        cpu->psw |= FLAG_Z;
+    if ((result & SIGN_BIT) != 0)
+        cpu->psw |= FLAG_S;
+    if (overflow)
+        cpu->psw |= FLAG_OV;
+    if (carry)
+        cpu->psw |= FLAG_CY;
+}
+
+static uint32_t add(cl_cpu *cpu, uint32_t a, uint32_t b)
+{
+    const uint32_t result = a + b;
+    set_flags(cpu, result, ((a ^ result) & (b ^ result) & SIGN_BIT) != 0, result < a);
+    return result;
+}
+
+static uint32_t subtract(cl_cpu *cpu, uint32_t a, uint32_t b)
+{
+    const uint32_t result = a - b;
+    set_flags(cpu, result, ((a ^ b) & (a ^ result) & SIGN_BIT) != 0, a < b);
+    return result;
+}
+
+static uint32_t logic(cl_cpu *cpu, uint32_t result)
+{
+    const bool carry = (cpu->psw & FLAG_CY) != 0;
+    set_flags(cpu, result, false, carry);
+    return result;
+}
+
+static bool branch_taken(const cl_cpu *cpu, uint32_t condition)
+{
+    const bool overflow = (cpu->psw & FLAG_OV) != 0;
+    const bool carry = (cpu->psw & FLAG_CY) != 0;
+    const bool zero = (cpu->psw & FLAG_Z) != 0;
+    const bool sign = (cpu->psw & FLAG_S) != 0;
+    bool taken;
+    switch (condition & 7u) {
+    case 0: taken = overflow; break;
+    case 1: taken = carry; break;
+    case 2: taken = zero; break;
+    case 3: taken = carry || zero; break;
+    case 4: taken = sign; break;
+    case 5: taken = true; break;
+    case 6: taken = sign != overflow; break;
+    default: taken = zero || (sign != overflow); break;
+    }
+    return taken != ((condition & 8u) != 0);
+}
+
+static void execute(cl_machine *m)
+{
+    cl_cpu *cpu = &m->cpu;
+    const uint32_t pc = cpu->pc;
+    uint32_t instruction;
+    if (!read_bus(m, pc, 2, &instruction)) {
+        m->stop = CL_RUN_UNMAPPED_BUS;
+        return;
+    }
+    uint32_t next = pc + 2;
+    unsigned cost = 1;
+    if ((instruction >> 13) == 4) {
+        if (branch_taken(cpu, (instruction >> 9) & 15u)) {
+            next = pc + extend_sign(instruction & 0x1feu, 0x100u);
+            cost = 3;
+        }
+        cpu->pc = next;
+        cpu->cycles_left = cost;
+        return;
+    }
+
+    const uint32_t op = instruction >> 10;
+    const uint32_t r1 = instruction & 31u;
+    const uint32_t r2 = (instruction >> 5) & 31u;
+    const uint32_t a = cpu->regs[r1];
+    const uint32_t b = cpu->regs[r2];
+    uint32_t operand = 0;
+    if (op >= 0x28u) {
+        if (!read_bus(m, next, 2, &operand)) {
+            m->stop = CL_RUN_UNMAPPED_BUS;
+            return;
+        }
+        next += 2;
+    }
+    uint32_t result = b;
+    bool write_register = true;
+    switch (op) {
+    case 0x00: result = a; break;
+    case 0x01: result = add(cpu, b, a); break;
+    case 0x02: result = subtract(cpu, b, a); break;
+    case 0x03: (void)subtract(cpu, b, a); break;
+    case 0x06: next = a & ~UINT32_C(1); cost = 3; break;
+    case 0x0c: result = logic(cpu, b | a); break;
+    case 0x0d: result = logic(cpu, b & a); break;
+    case 0x0e: result = logic(cpu, b ^ a); break;
+    case 0x10: result = extend_sign(r1, 16); break;
+    case 0x11: result = add(cpu, b, extend_sign(r1, 16)); break;
+    case 0x13: (void)subtract(cpu, b, extend_sign(r1, 16)); break;
+    case 0x1a: cpu->halted = true; break;
+    case 0x28: result = a + extend_sign(operand, 0x8000u); break;
+    case 0x29: result = add(cpu, a, extend_sign(operand, 0x8000u)); break;
+    case 0x2a:
+    case 0x2b: {
+        const uint32_t displacement = (r2 << 21) | (r1 << 16) | (operand & 0xfffeu);
+        if (op == 0x2bu)
+            cpu->regs[31] = next;
+        next = pc + extend_sign(displacement, UINT32_C(0x02000000));
+        write_register = false;
+        cost = 3;
+        break;
+    }
+    case 0x2c: result = logic(cpu, a | operand); break;
+    case 0x2d: result = logic(cpu, a & operand); break;
+    case 0x2e: result = logic(cpu, a ^ operand); break;
+    case 0x2f: result = a + (operand << 16); break;
+    case 0x30: case 0x31: case 0x33:
+    case 0x34: case 0x35: case 0x37: {
+        const unsigned width = 1u + (op & 3u);
+        const uint32_t address = (a + extend_sign(operand, 0x8000u)) & ~(uint32_t)(width - 1u);
+        const bool store = (op & 4u) != 0;
+        const bool mapped = store ? write_bus(m, address, width, b)
+                                  : read_bus(m, address, width, &result);
+        if (!mapped) {
+            m->stop = CL_RUN_UNMAPPED_BUS;
+            return;
+        }
+        if (!store && width < 4)
+            result = extend_sign(result, width == 1 ? 0x80u : 0x8000u);
+        write_register = !store;
+        cost = width == 4 ? 4u : 3u;
+        break;
+    }
+    default:
+        m->stop = CL_RUN_UNSUPPORTED_OPCODE;
+        return;
+    }
+    if (write_register && r2 != 0)
+        cpu->regs[r2] = result;
+    cpu->pc = next;
+    cpu->cycles_left = cost;
+}
+
+cl_cart_result cl_load(cl_machine *m, const uint8_t *rom, size_t length)
+{
+    if (rom == NULL || length < CL_ROM_MIN)
+        return CL_CART_MALFORMED;
+    if (length > CL_ROM_MAX || (length & (length - 1u)) != 0)
+        return CL_CART_UNSUPPORTED;
+    m->rom = rom;
+    m->rom_mask = (uint32_t)length - 1u;
+    cl_reset(m);
+    return CL_CART_OK;
+}
+
+void cl_reset(cl_machine *m)
+{
+    m->cpu = (cl_cpu){ .pc = CL_RESET_PC, .psw = 0x8000u };
+    memset(m->wram, 0, sizeof(m->wram));
+    m->clock = 0;
+    m->stop = CL_RUN_BUDGET;
+}
+
+cl_run_result cl_run(cl_machine *m, uint32_t cycles)
+{
+    if (m->rom == NULL)
+        return CL_RUN_NO_CARTRIDGE;
+    while (cycles != 0 && m->stop == CL_RUN_BUDGET) {
+        if (m->cpu.cycles_left == 0) {
+            if (m->cpu.halted) {
+                m->clock += cycles;
+                break;
+            }
+            execute(m);
+            if (m->stop != CL_RUN_BUDGET)
+                break;
+        }
+        const unsigned count = cycles < m->cpu.cycles_left ? cycles : m->cpu.cycles_left;
+        m->cpu.cycles_left -= count;
+        cycles -= count;
+        m->clock += count;
+    }
+    return m->stop;
+}
+
+const char *cl_cart_result_name(cl_cart_result result)
+{
+    switch (result) {
+    case CL_CART_OK: return "cart accepted";
+    case CL_CART_MALFORMED: return "malformed cartridge";
+    case CL_CART_UNSUPPORTED: return "unsupported cartridge geometry";
+    }
+    return "unknown cartridge result";
+}
+
+const char *cl_run_result_name(cl_run_result result)
+{
+    switch (result) {
+    case CL_RUN_BUDGET: return "guest budget exhausted";
+    case CL_RUN_NO_CARTRIDGE: return "no cartridge";
+    case CL_RUN_UNSUPPORTED_OPCODE: return "unsupported guest opcode";
+    case CL_RUN_UNMAPPED_BUS: return "unmapped guest bus access";
+    }
+    return "unknown guest result";
+}
