@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CL_CLOCK_HZ UINT32_C(20000000)
+#include "devices.h"
 #define CL_RESET_PC UINT32_C(0xfffffff0)
 #define CL_WRAM_SIZE UINT32_C(65536)
 #define CL_ROM_MIN UINT32_C(1024)
@@ -37,6 +37,7 @@ typedef struct {
 
 typedef struct {
     cl_cpu cpu;
+    cl_devices devices;
     uint8_t wram[CL_WRAM_SIZE];
     const uint8_t *rom;
     uint32_t rom_mask;

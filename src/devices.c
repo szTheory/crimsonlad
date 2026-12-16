@@ -1,0 +1,269 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include "devices.h"
+
+#include <string.h>
+
+enum {
+    VIP_PENDING = 0x5f800,
+    VIP_ENABLE = 0x5f802,
+    VIP_CLEAR = 0x5f804,
+    VIP_STATUS = 0x5f820,
+    VIP_CONTROL = 0x5f822,
+    VIP_BRIGHT_A = 0x5f824,
+    VIP_BRIGHT_C = 0x5f828,
+    VIP_REPEAT = 0x5f82e,
+    VIP_GAME_START = 0x0008,
+    VIP_FRAME_START = 0x0010,
+    VIP_DISPLAY = 0x0002,
+    VIP_SYNC = 0x0200,
+    PAD_LOW = 0x02000010,
+    PAD_HIGH = 0x02000014,
+    PAD_CONTROL = 0x02000028,
+    PAD_BUSY = 2,
+    PAD_READ = 4,
+    PAD_ABORT = 1,
+    VSU_BASE = 0x01000000
+};
+
+static bool framebuffer(uint32_t address, unsigned width)
+{
+    return (width == 1 || width == 2 || width == 4) &&
+           address < 0x20000u && (address & 0x7fffu) <= 0x6000u - width;
+}
+
+static uint32_t read_bytes(const uint8_t *data, unsigned width)
+{
+    uint32_t value = 0;
+    for (unsigned i = 0; i < width; ++i)
+        value |= (uint32_t)data[i] << (8u * i);
+    return value;
+}
+
+static bool vip_register(const cl_vip *vip, uint32_t address, uint16_t *value)
+{
+    switch (address) {
+    case VIP_PENDING: *value = vip->pending; return true;
+    case VIP_ENABLE: *value = vip->enable; return true;
+    case VIP_STATUS: case VIP_CONTROL: *value = vip->control; return true;
+    case VIP_REPEAT: *value = vip->repeats; return true;
+    default:
+        if (address < VIP_BRIGHT_A || address > VIP_BRIGHT_C)
+            return false;
+        *value = vip->brightness[(address - VIP_BRIGHT_A) / 2u];
+        return true;
+    }
+}
+
+static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t value)
+{
+    if (framebuffer(address, width)) {
+        for (unsigned i = 0; i < width; ++i)
+            vip->vram[address + i] = (uint8_t)(value >> (8u * i));
+        return true;
+    }
+    if (width != 2)
+        return false;
+    switch (address) {
+    case VIP_CLEAR: vip->pending &= (uint16_t)~value; return true;
+    case VIP_ENABLE: vip->enable = (uint16_t)value; return true;
+    case VIP_CONTROL: vip->control = (uint16_t)(value & (VIP_DISPLAY | VIP_SYNC)); return true;
+    case VIP_REPEAT: vip->repeats = (uint8_t)(value & 15u); return true;
+    default:
+        if (address < VIP_BRIGHT_A || address > VIP_BRIGHT_C)
+            return false;
+        vip->brightness[(address - VIP_BRIGHT_A) / 2u] = (uint8_t)value;
+        return true;
+    }
+}
+
+static void vip_frame(cl_vip *vip)
+{
+    ++vip->frame_number;
+    if ((vip->control & (VIP_SYNC | VIP_DISPLAY)) != (VIP_SYNC | VIP_DISPLAY)) {
+        memset(vip->eye, 0, sizeof(vip->eye));
+        return;
+    }
+    vip->pending |= VIP_FRAME_START;
+    if (vip->repeat_count >= vip->repeats) {
+        vip->repeat_count = 0;
+        vip->pending |= VIP_GAME_START;
+        ++vip->game_number;
+        vip->last_game_frame = vip->frame_number;
+    } else {
+        ++vip->repeat_count;
+    }
+
+    /* Direct framebuffer path with drawing disabled. The two bank-zero
+       planes share one publication boundary. No optics or world rendering. */
+    for (unsigned x = 0; x < CL_WIDTH; ++x) {
+        const size_t dest = x * (CL_HEIGHT / 4u);
+        memcpy(vip->eye[CL_EYE_LEFT] + dest, vip->vram + x * 64u, CL_HEIGHT / 4u);
+        memcpy(vip->eye[CL_EYE_RIGHT] + dest, vip->vram + 0x10000u + x * 64u, CL_HEIGHT / 4u);
+    }
+}
+
+uint8_t cl_eye_pixel(const cl_vip *vip, cl_eye eye, unsigned x, unsigned y)
+{
+    if ((eye != CL_EYE_LEFT && eye != CL_EYE_RIGHT) || x >= CL_WIDTH || y >= CL_HEIGHT)
+        return 0;
+    const uint8_t packed = vip->eye[eye][x * (CL_HEIGHT / 4u) + y / 4u];
+    return (uint8_t)((packed >> (2u * (y % 4u))) & 3);
+}
+
+static void pad_write(cl_pad *pad, uint8_t value)
+{
+    pad->control = (uint8_t)(value & 0xb1u);
+    if ((value & PAD_ABORT) != 0) {
+        pad->remaining = 0;
+    } else if ((value & PAD_READ) != 0 && pad->remaining == 0) {
+        pad->sample = (uint16_t)(pad->buttons | 2u);
+        pad->remaining = CL_PAD_READ_CLOCKS;
+    }
+}
+
+void cl_set_pad(cl_pad *pad, uint16_t buttons)
+{
+    pad->buttons = (uint16_t)(buttons & 0xfffcu);
+}
+
+static bool vsu_write(cl_vsu *vsu, uint32_t address, uint8_t value)
+{
+    if (address < 0x280u && address % 4u == 0) {
+        if (!vsu->enabled)
+            vsu->wave[address / 128u][(address / 4u) % 32u] = (uint8_t)(value & 63u);
+        return true;
+    }
+    switch (address) {
+    case 0x400:
+        vsu->enabled = (value & 0x80u) != 0;
+        vsu->position = 0;
+        vsu->wave_clock = 0;
+        return true;
+    case 0x404: vsu->volume = value; return true;
+    case 0x408: vsu->frequency = (uint16_t)((vsu->frequency & 0x700u) | value); return true;
+    case 0x40c: vsu->frequency = (uint16_t)((vsu->frequency & 0xffu) | ((value & 7u) << 8)); return true;
+    case 0x410: vsu->envelope = value >> 4; return true;
+    case 0x414: return value == 0; /* Fixed envelope. */
+    case 0x418: vsu->bank = (uint8_t)(value & 7u); return true;
+    case 0x580:
+        if ((value & 1u) != 0)
+            vsu->enabled = false;
+        return true;
+    default: return false;
+    }
+}
+
+static void advance_wave(cl_vsu *vsu, uint32_t clocks)
+{
+    if (!vsu->enabled)
+        return;
+    const uint32_t period = 5u * (2048u - vsu->frequency);
+    vsu->wave_clock += clocks;
+    if (vsu->wave_clock >= period) {
+        vsu->position = (uint8_t)((vsu->position + vsu->wave_clock / period) % 32u);
+        vsu->wave_clock %= period;
+    }
+}
+
+static void audio_sample(cl_vsu *vsu)
+{
+    int sample = 0;
+    if (vsu->enabled && vsu->bank < 5) {
+        sample = ((int)vsu->wave[vsu->bank][vsu->position] - 32) * vsu->envelope;
+    }
+    if (vsu->count == CL_AUDIO_CAPACITY) {
+        vsu->first = (vsu->first + 1u) % CL_AUDIO_CAPACITY;
+        --vsu->count;
+    }
+    const size_t slot = ((vsu->first + vsu->count) % CL_AUDIO_CAPACITY) * 2u;
+    vsu->samples[slot] = (int16_t)(sample * (vsu->volume >> 4) * 4);
+    vsu->samples[slot + 1u] = (int16_t)(sample * (vsu->volume & 15) * 4);
+    ++vsu->count;
+}
+
+size_t cl_take_audio(cl_vsu *vsu, int16_t *output, size_t frames)
+{
+    if (frames > vsu->count)
+        frames = vsu->count;
+    for (size_t i = 0; i < frames; ++i) {
+        const size_t slot = ((vsu->first + i) % CL_AUDIO_CAPACITY) * 2u;
+        output[i * 2u] = vsu->samples[slot];
+        output[i * 2u + 1u] = vsu->samples[slot + 1u];
+    }
+    vsu->first = (vsu->first + frames) % CL_AUDIO_CAPACITY;
+    vsu->count -= frames;
+    return frames;
+}
+
+bool cl_devices_read(const cl_devices *d, uint32_t address, unsigned width,
+                     uint32_t *value)
+{
+    if (framebuffer(address, width)) {
+        *value = read_bytes(d->vip.vram + address, width);
+        return true;
+    }
+    if (address < VSU_BASE) {
+        uint16_t word;
+        if ((width != 1 && width != 2) ||
+            !vip_register(&d->vip, address & ~UINT32_C(1), &word))
+            return false;
+        *value = width == 2 ? word : (word >> (8u * (address & 1u))) & 0xffu;
+        return true;
+    }
+    if (width != 1)
+        return false;
+    switch (address) {
+    case PAD_LOW: *value = d->pad.received & 0xffu; return true;
+    case PAD_HIGH: *value = d->pad.received >> 8; return true;
+    case PAD_CONTROL:
+        *value = d->pad.control | (d->pad.remaining != 0 ? PAD_BUSY : 0u);
+        return true;
+    default: return false;
+    }
+}
+
+bool cl_devices_write(cl_devices *d, uint32_t address, unsigned width, uint32_t value)
+{
+    if (address < VSU_BASE)
+        return vip_write(&d->vip, address, width, value);
+    if (width != 1)
+        return false;
+    if (address < VSU_BASE + 0x600u)
+        return vsu_write(&d->vsu, address - VSU_BASE, (uint8_t)value);
+    if (address != PAD_CONTROL)
+        return false;
+    pad_write(&d->pad, (uint8_t)value);
+    return true;
+}
+
+void cl_devices_advance(cl_devices *d, uint32_t clocks)
+{
+    while (clocks != 0) {
+        uint32_t next = (CL_CLOCK_HZ - d->vsu.sample_phase + CL_AUDIO_RATE - 1u) / CL_AUDIO_RATE;
+        const uint32_t until_frame = CL_FRAME_CLOCKS - d->vip.frame_clock;
+        if (next > until_frame)
+            next = until_frame;
+        if (d->pad.remaining != 0 && next > d->pad.remaining)
+            next = d->pad.remaining;
+        if (next > clocks)
+            next = clocks;
+        clocks -= next;
+
+        d->vip.frame_clock += next;
+        if (d->vip.frame_clock == CL_FRAME_CLOCKS) {
+            d->vip.frame_clock = 0;
+            vip_frame(&d->vip);
+        }
+        if (d->pad.remaining != 0) {
+            d->pad.remaining -= next;
+            if (d->pad.remaining == 0)
+                d->pad.received = d->pad.sample;
+        }
+        advance_wave(&d->vsu, next);
+        d->vsu.sample_phase += next * CL_AUDIO_RATE;
+        if (d->vsu.sample_phase >= CL_CLOCK_HZ) {
+            d->vsu.sample_phase -= CL_CLOCK_HZ;
+            audio_sample(&d->vsu);
+        }
+    }
+}

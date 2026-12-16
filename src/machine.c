@@ -31,7 +31,7 @@ static bool read_bus(const cl_machine *m, uint32_t address, unsigned width,
         mask = m->rom_mask;
         break;
     default:
-        return false;
+        return cl_devices_read(&m->devices, physical, width, value);
     }
     *value = 0;
     for (unsigned byte = 0; byte < width; ++byte)
@@ -42,8 +42,9 @@ static bool read_bus(const cl_machine *m, uint32_t address, unsigned width,
 static bool write_bus(cl_machine *m, uint32_t address, unsigned width,
                       uint32_t value)
 {
-    if (((address & ADDRESS_MASK) >> 24) != 5)
-        return false;
+    const uint32_t physical = address & ADDRESS_MASK;
+    if ((physical >> 24) != 5)
+        return cl_devices_write(&m->devices, physical, width, value);
     for (unsigned byte = 0; byte < width; ++byte)
         m->wram[(address + byte) & (CL_WRAM_SIZE - 1)] = (uint8_t)(value >> (8u * byte));
     return true;
@@ -219,6 +220,7 @@ void cl_reset(cl_machine *m)
 {
     m->cpu = (cl_cpu){ .pc = CL_RESET_PC, .psw = 0x8000u };
     memset(m->wram, 0, sizeof(m->wram));
+    memset(&m->devices, 0, sizeof(m->devices));
     m->clock = 0;
     m->stop = CL_RUN_BUDGET;
 }
@@ -230,6 +232,7 @@ cl_run_result cl_run(cl_machine *m, uint32_t cycles)
     while (cycles != 0 && m->stop == CL_RUN_BUDGET) {
         if (m->cpu.cycles_left == 0) {
             if (m->cpu.halted) {
+                cl_devices_advance(&m->devices, cycles);
                 m->clock += cycles;
                 break;
             }
@@ -239,6 +242,7 @@ cl_run_result cl_run(cl_machine *m, uint32_t cycles)
         const unsigned count = cycles < m->cpu.cycles_left ? cycles : m->cpu.cycles_left;
         m->cpu.cycles_left -= count;
         cycles -= count;
+        cl_devices_advance(&m->devices, count);
         m->clock += count;
         if (m->cpu.cycles_left == 0)
             retire_instruction(m);

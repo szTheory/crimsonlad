@@ -8,12 +8,16 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/crimsonlad-check.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
 compiler=${CC:-cc}
 set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
-    -Wstrict-prototypes -Isrc
-"$compiler" "$@" src/machine.c tests/witness.c -o "$scratch/witness"
+    -Wstrict-prototypes -Isrc -Ifixtures
+"$compiler" "$@" -O2 src/machine.c src/devices.c tests/witness.c -o "$scratch/witness"
 "$scratch/witness"
-case $("$compiler" --version) in
-    *clang*) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
-                 src/machine.c -o "$scratch/machine.plist" ;;
-    *GCC*|*'Free Software Foundation'*)
-        "$compiler" "$@" -fanalyzer -c src/machine.c -o "$scratch/machine.o" ;;
-esac
+"$compiler" "$@" -O2 src/machine.c src/devices.c fixtures/diagnostic.c tests/devices.c -o "$scratch/devices"
+"$scratch/devices"
+for source in src/machine.c src/devices.c fixtures/diagnostic.c; do
+    case $("$compiler" --version) in
+        *clang*) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
+                     "$source" -o "$scratch/analysis.plist" ;;
+        *GCC*|*'Free Software Foundation'*)
+            "$compiler" "$@" -fanalyzer -c "$source" -o "$scratch/analysis.o" ;;
+    esac
+done
