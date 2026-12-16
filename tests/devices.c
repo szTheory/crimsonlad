@@ -208,6 +208,32 @@ static const uint8_t character_cartridge[VIP_WITNESS_ROM_SIZE] = {
 };
 #undef CHARACTER_COMPARE
 #undef CHARACTER_SETUP
+
+enum {
+    DRAWING_RESET_COMMAND = 0x1e,
+    DRAWING_RESET_FAILURE = 0x30
+};
+
+static const uint8_t drawing_reset_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0x0005), /* MOVHI 5, r0, r1 */
+    WORD(0xb021), WORD(0xf800), /* ORI f800, r1, r1 (VIP registers) */
+    WORD(0xb040), WORD(0xe01f), /* ORI e01f, r0, r2 (drawing and display flags) */
+    WORD(0xd441), WORD(0x0002), /* ST.H r2, 2[r1] (INTENB) */
+    WORD(0xc461), WORD(0x0002), /* LD.H 2[r1], r3 */
+    WORD(0xb463), WORD(0xffff), /* ANDI ffff, r3, r3 (remove sign extension) */
+    WORD(0x0c62), WORD(0x8404), /* CMP r2, r3; BE +4 */
+    WORD(0x6800),
+    [DRAWING_RESET_COMMAND] = WORD(0x4081), /* MOV 1, r4 */
+    WORD(0xd481), WORD(0x0042), /* ST.H r4, 42[r1] (XPCTRL) */
+    WORD(0xc461), WORD(0x0002), /* LD.H 2[r1], r3 */
+    WORD(0xb0a0), WORD(0x001f), /* ORI 001f, r0, r5 (display flags only) */
+    WORD(0x0c65), WORD(0x8404), /* CMP r5, r3; BE +4 */
+    [DRAWING_RESET_FAILURE] = WORD(0x6800),
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd4a1), WORD(0x0000), /* ST.H r5, 0[r1] (pass signature) */
+    WORD(0x6800),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
+};
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -312,6 +338,40 @@ static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNES
     return true;
 }
 
+static bool check_drawing_reset(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
+{
+    if (!run_vip_cartridge(m, drawing_reset_cartridge, "drawing reset") ||
+        m->wram[0] != 0x1f || m->wram[1] != 0) {
+        fputs("VIP drawing reset guest assertion failed\n", stderr);
+        return false;
+    }
+    memcpy(wrong, drawing_reset_cartridge, sizeof(drawing_reset_cartridge));
+    wrong[DRAWING_RESET_COMMAND] = 0x80; /* MOV 0, r4. Retain the same XPCTRL store. */
+    const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE +
+                                DRAWING_RESET_FAILURE + 2u;
+    if (!run_vip_cartridge(m, wrong, "drawing reset") || m->cpu.pc != failure_pc ||
+        m->wram[0] != 0 || m->wram[1] != 0) {
+        fputs("VIP drawing reset clear-bit control missed the guest comparison\n", stderr);
+        return false;
+    }
+
+    uint32_t value;
+    /* The current guest cannot raise drawing events. Seed them at the device boundary. */
+    m->devices.vip.pending = 0xe01f;
+    assert(!cl_devices_write(&m->devices, 0x5f842, 1, 1));
+    assert(!cl_devices_write(&m->devices, 0x5f842, 4, 1));
+    assert(!cl_devices_write(&m->devices, 0x5f843, 2, 1));
+    assert(!cl_devices_write(&m->devices, 0x5f842, 2, 3));
+    assert(!cl_devices_read(&m->devices, 0x5f842, 2, &value));
+    assert(cl_devices_read(&m->devices, 0x5f800, 2, &value) && value == 0xe01f);
+    assert(cl_devices_read(&m->devices, 0x5f802, 2, &value) && value == 0xe01f);
+    /* Only the low halfword of the CPU value reaches this register. */
+    assert(cl_devices_write(&m->devices, 0x5f842, 2, 0xffff0001));
+    assert(cl_devices_read(&m->devices, 0x5f800, 2, &value) && value == 0x001f);
+    assert(cl_devices_read(&m->devices, 0x5f802, 2, &value) && value == 0x001f);
+    return true;
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -323,8 +383,9 @@ int main(void)
     m = (cl_machine){0};
     check_input_audio(&m, rom);
     check_latch();
-    if (!check_world_store(&m, rom) || !check_character_store(&m, rom))
+    if (!check_world_store(&m, rom) || !check_character_store(&m, rom) ||
+        !check_drawing_reset(&m, rom))
         return 1;
-    puts("Guest stereo, pad, VSU and VIP storage witnesses passed");
+    puts("Guest stereo, pad, VSU, VIP storage and drawing reset witnesses passed");
     return 0;
 }
