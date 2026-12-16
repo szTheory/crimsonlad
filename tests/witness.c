@@ -2,8 +2,10 @@
 #include "machine.h"
 
 #include <assert.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define WITNESS_CLOCKS UINT32_C(100)
 
@@ -52,6 +54,10 @@ static void check_generated_inputs(uint8_t *bytes, size_t capacity)
 
 int main(void)
 {
+    /* The test runner is POSIX. Keep its watchdog independent of guest time. */
+    if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
+        return 1;
+    alarm(15);
     cl_machine m = {0};
     uint8_t variant[2 * CL_ROM_MIN] = {0};
 

@@ -10,11 +10,7 @@ compiler=${CC:-cc}
 set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wstrict-prototypes -Isrc
 "$compiler" "$@" src/machine.c tests/witness.c -o "$scratch/witness"
-if command -v timeout >/dev/null 2>&1; then
-    timeout 15 "$scratch/witness"
-else
-    "$scratch/witness"
-fi
+"$scratch/witness"
 case $("$compiler" --version) in
     *clang*) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
                  src/machine.c -o "$scratch/machine.plist" ;;
