@@ -16,6 +16,7 @@ enum {
     VIP_CONTROL = 0x5f822,
     VIP_BRIGHT_A = 0x5f824,
     VIP_BRIGHT_C = 0x5f828,
+    VIP_REST = 0x5f82a,
     VIP_REPEAT = 0x5f82e,
     VIP_DRAW_CONTROL = 0x5f842,
     VIP_DRAW_RESET = 0x0001,
@@ -95,6 +96,7 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
     case VIP_CLEAR: vip->pending &= (uint16_t)~value; return true;
     case VIP_ENABLE: vip->enable = (uint16_t)value; return true;
     case VIP_CONTROL: vip->control = (uint16_t)(value & (VIP_DISPLAY | VIP_SYNC)); return true;
+    case VIP_REST: vip->rest_duration = (uint8_t)value; return true;
     case VIP_REPEAT: vip->repeats = (uint8_t)(value & 15u); return true;
     case VIP_DRAW_CONTROL:
         /* The drawing unit is idle. Only the reset strobe is modeled. */

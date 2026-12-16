@@ -234,6 +234,24 @@ static const uint8_t drawing_reset_cartridge[VIP_WITNESS_ROM_SIZE] = {
     WORD(0x6800),
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
 };
+
+enum { REST_CLEAR_OFFSET = 0x28, REST_CLEAR_CLOCK = 21 };
+
+static const uint8_t rest_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0x0005), /* MOVHI 5, r0, r1 */
+    WORD(0xb021), WORD(0xf800), /* ORI f800, r1, r1 (VIP registers) */
+    WORD(0xb040), WORD(0x0011), /* ORI 0011, r0, r2 */
+    WORD(0xd441), WORD(0x0024), /* ST.H r2, 24[r1] (BRTA) */
+    WORD(0xb040), WORD(0x0022), /* ORI 0022, r0, r2 */
+    WORD(0xd441), WORD(0x0026), /* ST.H r2, 26[r1] (BRTB) */
+    WORD(0xb040), WORD(0x0033), /* ORI 0033, r0, r2 */
+    WORD(0xd441), WORD(0x0028), /* ST.H r2, 28[r1] (BRTC) */
+    WORD(0xb040), WORD(0xab95), /* ORI ab95, r0, r2 */
+    WORD(0xd441), WORD(0x002a), /* ST.H r2, 2a[r1] (REST) */
+    [REST_CLEAR_OFFSET] = WORD(0xd401), WORD(0x002a), /* ST.H r0, 2a[r1] */
+    WORD(0x6800),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
+};
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -372,6 +390,27 @@ static bool check_drawing_reset(cl_machine *m, uint8_t wrong[static VIP_WITNESS_
     return true;
 }
 
+static void check_rest(cl_machine *m)
+{
+    static const uint8_t brightness[] = {0x11, 0x22, 0x33};
+    const uint32_t clear_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE + REST_CLEAR_OFFSET;
+    assert(cl_load(m, rest_cartridge, sizeof(rest_cartridge)) == CL_CART_OK);
+    assert(cl_run(m, REST_CLEAR_CLOCK) == CL_RUN_BUDGET);
+    assert(m->cpu.pc == clear_pc && m->cpu.cycles_left == 0);
+    assert(m->devices.vip.rest_duration == 0x95);
+    assert(memcmp(m->devices.vip.brightness, brightness, sizeof(brightness)) == 0);
+
+    assert(cl_run(m, 3) == CL_RUN_BUDGET);
+    assert(m->cpu.pc == clear_pc + 4);
+    assert(m->devices.vip.rest_duration == 0);
+    assert(memcmp(m->devices.vip.brightness, brightness, sizeof(brightness)) == 0);
+
+    assert(!cl_devices_write(&m->devices, 0x5f82a, 1, 0xff));
+    assert(!cl_devices_write(&m->devices, 0x5f82a, 4, 0xff));
+    assert(!cl_devices_write(&m->devices, 0x5f82b, 2, 0xff));
+    assert(m->devices.vip.rest_duration == 0);
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -386,6 +425,7 @@ int main(void)
     if (!check_world_store(&m, rom) || !check_character_store(&m, rom) ||
         !check_drawing_reset(&m, rom))
         return 1;
-    puts("Guest stereo, pad, VSU, VIP storage and drawing reset witnesses passed");
+    check_rest(&m);
+    puts("Guest stereo, pad, VSU, VIP storage, drawing reset and REST witnesses passed");
     return 0;
 }
