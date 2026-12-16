@@ -1,0 +1,13 @@
+display_name = "Virtual Boy (CrimsonLad)"
+authors = "CrimsonLad contributors"
+supported_extensions = "vb|vboy"
+corename = "CrimsonLad"
+manufacturer = "Nintendo"
+systemname = "Virtual Boy"
+systemid = "virtualboy"
+license = "Apache-2.0"
+display_version = "0.1.0"
+supports_no_game = "false"
+savestate = "false"
+firmware_count = 0
+description = "Authored cartridge preview with flat-screen left-eye output."

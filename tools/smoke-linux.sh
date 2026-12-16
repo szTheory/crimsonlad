@@ -1,0 +1,87 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+[ "$#" -eq 1 ] || { echo 'usage: tools/smoke-linux.sh PATH_TO_ARCHIVE' >&2; exit 1; }
+archive=$(realpath "$1")
+cd "$(git rev-parse --show-toplevel)"
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/crimsonlad-install.XXXXXX")
+xvfb=
+frontend=
+cleanup() {
+    if [ -n "$frontend" ]; then
+        kill "$frontend" 2>/dev/null || true
+        wait "$frontend" 2>/dev/null || true
+    fi
+    if [ -n "$xvfb" ]; then
+        kill "$xvfb" 2>/dev/null || true
+        wait "$xvfb" 2>/dev/null || true
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+stage="$scratch/installed"
+mkdir -p "$stage" "$scratch/home" "$scratch/runtime"
+chmod 700 "$scratch/runtime"
+printf '%s\n' BUILD.txt FILES.sha256 LIBRETRO-LICENSE.txt LICENSE README.md \
+    crimsonlad-diagnostic.vb crimsonlad_libretro.info crimsonlad_libretro.so > "$scratch/expected"
+tar -tzf "$archive" | sort > "$scratch/members"
+cmp "$scratch/expected" "$scratch/members"
+tar -xzf "$archive" -C "$stage"
+(
+    cd "$stage"
+    sha256sum -c FILES.sha256
+)
+grep -Fx 'corename = "CrimsonLad"' "$stage/crimsonlad_libretro.info"
+grep -Fx 'supported_extensions = "vb|vboy"' "$stage/crimsonlad_libretro.info"
+grep -Fx 'Platform: Linux x86-64' "$stage/BUILD.txt"
+
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Ifixtures -isystem third_party \
+    fixtures/diagnostic.c tests/libretro.c "$stage/crimsonlad_libretro.so" -o "$scratch/installed-probe"
+"$scratch/installed-probe" "$stage/crimsonlad-diagnostic.vb"
+
+Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp 3>"$scratch/display" >"$scratch/xvfb.log" 2>&1 &
+xvfb=$!
+for tick in 1 2 3 4 5 6 7 8 9 10; do
+    [ ! -s "$scratch/display" ] || break
+    kill -0 "$xvfb" 2>/dev/null || { cat "$scratch/xvfb.log"; exit 1; }
+    sleep 0.1
+done
+[ -s "$scratch/display" ] || { cat "$scratch/xvfb.log"; exit 1; }
+DISPLAY=":$(cat "$scratch/display")"
+export DISPLAY
+export XDG_CONFIG_HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime"
+export SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software
+
+cat > "$scratch/retroarch.cfg" <<'CONFIG'
+video_driver = "sdl2"
+video_fullscreen = "false"
+video_scale = "2.0"
+video_smooth = "false"
+video_vsync = "false"
+video_force_aspect = "true"
+input_driver = "sdl2"
+input_player1_up = "up"
+input_exit_emulator = "escape"
+quit_press_twice = "false"
+audio_enable = "false"
+config_save_on_exit = "false"
+auto_overrides_enable = "false"
+auto_remaps_enable = "false"
+video_font_enable = "false"
+menu_show_start_screen = "false"
+CONFIG
+timeout -k 2 30 retroarch -L "$stage/crimsonlad_libretro.so" \
+    --config "$scratch/retroarch.cfg" --verbose "$stage/crimsonlad-diagnostic.vb" \
+    > "$scratch/frontend.log" 2>&1 &
+frontend=$!
+if ! timeout 28 python3 tests/retroarch-display.py; then
+    tail -60 "$scratch/frontend.log"
+    xdotool search --onlyvisible --name . getwindowname %@ 2>/dev/null || true
+    exit 1
+fi
+wait "$frontend"
+frontend=
+printf 'Installed frontend: %s\n' "$(retroarch --version | sed -n '2p')"
+sed -n '1,3p' "$stage/BUILD.txt"
+sha256sum "$archive" | awk '{print "Verified archive SHA-256: " $1}'

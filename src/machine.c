@@ -204,12 +204,20 @@ static void retire_instruction(cl_machine *m)
     cpu->pc = next;
 }
 
-cl_cart_result cl_load(cl_machine *m, const uint8_t *rom, size_t length)
+cl_cart_result cl_validate_cart(const uint8_t *rom, size_t length)
 {
     if (rom == NULL || length < CL_ROM_MIN)
         return CL_CART_MALFORMED;
     if (length > CL_ROM_MAX || (length & (length - 1u)) != 0)
         return CL_CART_UNSUPPORTED;
+    return CL_CART_OK;
+}
+
+cl_cart_result cl_load(cl_machine *m, const uint8_t *rom, size_t length)
+{
+    const cl_cart_result result = cl_validate_cart(rom, length);
+    if (result != CL_CART_OK)
+        return result;
     m->rom = rom;
     m->rom_mask = (uint32_t)length - 1u;
     cl_reset(m);

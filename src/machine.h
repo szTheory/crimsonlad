@@ -47,6 +47,7 @@ typedef struct {
 
 /* Zero-initialize a machine before first use. A successful load borrows immutable
  * ROM until the next successful load. Rejected loads preserve machine state. */
+cl_cart_result cl_validate_cart(const uint8_t *rom, size_t length);
 cl_cart_result cl_load(cl_machine *machine, const uint8_t *rom, size_t length);
 void cl_reset(cl_machine *machine);
 /* Advance by up to this many 20 MHz guest cycles. Instructions commit on

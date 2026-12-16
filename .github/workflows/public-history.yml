@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["*"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,9 +13,40 @@ permissions:
 jobs:
   private-paths:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/check.sh
+
+  preview:
+    name: Installed Linux x86-64 preview
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: private-paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the smoke-test frontend
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends retroarch xvfb xdotool
+      - name: Build and test the exact archive
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/crimsonlad-verified"
+          tools/package-linux.sh "$output"
+          archive="$output/crimsonlad-linux-x86_64.tar.gz"
+          tar -xOf "$archive" BUILD.txt | grep -Fx "Source revision: $GITHUB_SHA"
+          (cd "$output" && sha256sum -c crimsonlad-linux-x86_64.tar.gz.sha256)
+          tools/smoke-linux.sh "$archive" | tee "$output/verification.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: crimsonlad-linux-x86_64
+          path: ${{ runner.temp }}/crimsonlad-verified/
+          if-no-files-found: error
