@@ -13,6 +13,8 @@ set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
 "$scratch/witness"
 "$compiler" "$@" -O2 src/machine.c src/devices.c tests/shr.c -o "$scratch/shr"
 "$scratch/shr"
+"$compiler" "$@" -O2 src/machine.c src/devices.c tests/shl.c -o "$scratch/shl"
+"$scratch/shl"
 "$compiler" "$@" -O2 src/machine.c src/devices.c fixtures/diagnostic.c tests/devices.c -o "$scratch/devices"
 "$scratch/devices"
 "$compiler" "$@" -O2 src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tests/libretro.c -o "$scratch/libretro"
