@@ -138,14 +138,14 @@ static void check_latch(void)
 }
 
 enum {
-    WORLD_ROM_SIZE = 1024,
+    VIP_WITNESS_ROM_SIZE = 1024,
     WORLD_END_PAYLOAD = 0x12,
     WORLD_END_FAILURE = 0x28
 };
 
 /* Original reset witness. Ignore the reserved header bits 4 and 5 on readback. */
 #define WORD(value) (uint8_t)(value), (uint8_t)((value) >> 8)
-static const uint8_t world_cartridge[WORLD_ROM_SIZE] = {
+static const uint8_t world_cartridge[VIP_WITNESS_ROM_SIZE] = {
     WORD(0xbc20), WORD(0x0003), /* MOVHI 3, r0, r1 */
     WORD(0xb021), WORD(0xd800), /* ORI d800, r1, r1 (world table base) */
     WORD(0xb040), WORD(0x0141), /* ORI 0141, r0, r2 */
@@ -166,35 +166,58 @@ static const uint8_t world_cartridge[WORLD_ROM_SIZE] = {
     WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
     WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] (pass signature) */
     WORD(0x6800),
-    [WORLD_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10) /* Reset jumps to offset 0. */
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10) /* Reset jumps to offset 0. */
+};
+enum {
+    CHARACTER_CLEAR_DISPLACEMENT = 0x18,
+    CHARACTER_CLEAR_FAILURE = 0x22
+};
+
+static const uint8_t character_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xb020), WORD(0x6000), /* ORI 6000, r0, r1 (character RAM) */
+    WORD(0xb040), WORD(0x5aa5), /* ORI 5aa5, r0, r2 */
+    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] */
+    WORD(0xc461), WORD(0x0000), /* LD.H 0[r1], r3 */
+    WORD(0x0c62), WORD(0x8404), /* CMP r2, r3; BE +4 */
+    WORD(0x6800),              /* HALT on mismatch */
+    WORD(0xd401),              /* ST.H r0, 0[r1] */
+    [CHARACTER_CLEAR_DISPLACEMENT] = WORD(0x0000),
+    WORD(0xc461), WORD(0x0000), /* LD.H 0[r1], r3 */
+    WORD(0x0c60), WORD(0x8404), /* CMP r0, r3; BE +4 */
+    [CHARACTER_CLEAR_FAILURE] = WORD(0x6800),
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] (pass signature) */
+    WORD(0x6800),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10) /* Reset jumps to offset 0. */
 };
 #undef WORD
 
-static bool run_world_cartridge(cl_machine *m, const uint8_t rom[static WORLD_ROM_SIZE])
+static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
+                              const char *name)
 {
-    if (cl_load(m, rom, WORLD_ROM_SIZE) != CL_CART_OK) {
-        fputs("VIP world cartridge refused\n", stderr);
+    if (cl_load(m, rom, VIP_WITNESS_ROM_SIZE) != CL_CART_OK) {
+        fprintf(stderr, "VIP %s cartridge refused\n", name);
         return false;
     }
     const cl_run_result stop = cl_run(m, 200);
     if (stop != CL_RUN_BUDGET) {
-        fprintf(stderr, "VIP world witness: %s\n", cl_run_result_name(stop));
+        fprintf(stderr, "VIP %s witness: %s\n", name, cl_run_result_name(stop));
         return false;
     }
     return m->cpu.halted;
 }
 
-static bool check_world_store(cl_machine *m, uint8_t wrong[static WORLD_ROM_SIZE])
+static bool check_world_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
-    if (!run_world_cartridge(m, world_cartridge) || m->wram[0] != 0x40 || m->wram[1] != 0) {
+    if (!run_vip_cartridge(m, world_cartridge, "world") || m->wram[0] != 0x40 || m->wram[1] != 0) {
         fputs("VIP world guest assertion failed\n", stderr);
         return false;
     }
     memcpy(wrong, world_cartridge, sizeof(world_cartridge));
     wrong[WORLD_END_PAYLOAD] = 0;
     /* HALT advances PC by the instruction's two bytes. */
-    const uint32_t failure_pc = CL_RESET_PC + 16u - WORLD_ROM_SIZE + WORLD_END_FAILURE + 2u;
-    if (!run_world_cartridge(m, wrong) || m->cpu.pc != failure_pc ||
+    const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE + WORLD_END_FAILURE + 2u;
+    if (!run_vip_cartridge(m, wrong, "world") || m->cpu.pc != failure_pc ||
         m->wram[0] != 0 || m->wram[1] != 0) {
         fputs("VIP world wrong-value control missed the guest comparison\n", stderr);
         return false;
@@ -216,6 +239,48 @@ static bool check_world_store(cl_machine *m, uint8_t wrong[static WORLD_ROM_SIZE
     return true;
 }
 
+static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
+{
+    if (!run_vip_cartridge(m, character_cartridge, "character") ||
+        m->wram[0] != 0xa5 || m->wram[1] != 0x5a) {
+        fputs("VIP character storage assertion failed\n", stderr);
+        return false;
+    }
+    memcpy(wrong, character_cartridge, sizeof(character_cartridge));
+    wrong[CHARACTER_CLEAR_DISPLACEMENT] = 2;
+    const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE +
+                                CHARACTER_CLEAR_FAILURE + 2u;
+    if (!run_vip_cartridge(m, wrong, "character") || m->cpu.pc != failure_pc ||
+        m->wram[0] != 0 || m->wram[1] != 0) {
+        fputs("VIP character redirected clear missed the guest comparison\n", stderr);
+        return false;
+    }
+
+    uint32_t value;
+    assert(cl_devices_write(&m->devices, 0x7ffe, 2, 0xabcd));
+    assert(cl_devices_read(&m->devices, 0x7ffe, 2, &value) && value == 0xabcd);
+    assert(cl_devices_read(&m->devices, 0x6000, 2, &value) && value == 0x5aa5);
+    assert(cl_devices_write(&m->devices, 0x5ffe, 2, 0x1234));
+    assert(cl_devices_write(&m->devices, 0x8000, 2, 0x5678));
+    assert(cl_devices_read(&m->devices, 0x5ffe, 2, &value) && value == 0x1234);
+    assert(cl_devices_read(&m->devices, 0x8000, 2, &value) && value == 0x5678);
+
+    static const struct {
+        uint32_t address;
+        unsigned width;
+    } unmapped[] = {
+        {0x6000, 1}, {0x6000, 4}, {0x6001, 2}, {0x7fff, 2},
+        {0x5ffe, 4}, {0xe000, 2}, {0x16000, 2}, {0x1e000, 2}, {0x78000, 2}
+    };
+    for (size_t i = 0; i < sizeof(unmapped) / sizeof(unmapped[0]); ++i) {
+        const uint32_t address = unmapped[i].address;
+        const unsigned width = unmapped[i].width;
+        assert(!cl_devices_read(&m->devices, address, width, &value));
+        assert(!cl_devices_write(&m->devices, address, width, 0xffff));
+    }
+    return true;
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -227,8 +292,8 @@ int main(void)
     m = (cl_machine){0};
     check_input_audio(&m, rom);
     check_latch();
-    if (!check_world_store(&m, rom))
+    if (!check_world_store(&m, rom) || !check_character_store(&m, rom))
         return 1;
-    puts("Guest stereo, pad, VSU and VIP world witnesses passed");
+    puts("Guest stereo, pad, VSU and VIP storage witnesses passed");
     return 0;
 }
