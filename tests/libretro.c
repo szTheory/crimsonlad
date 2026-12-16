@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "diagnostic.h"
 #include "libretro.h"
+#include "shr-witness.h"
 
 #include <assert.h>
 #include <signal.h>
@@ -17,6 +18,7 @@ static size_t nonzero_frames;
 static uint32_t locator;
 static uint32_t left_cell;
 static uint32_t right_cell;
+static uint32_t shr_marker[4];
 
 static bool host_environment(unsigned command, void *data)
 {
@@ -38,6 +40,14 @@ static void host_video(const void *data, unsigned width, unsigned height, size_t
     locator = pixel(data, pitch, 64, 48);
     left_cell = pixel(data, pitch, 54, 144);
     right_cell = pixel(data, pitch, 174, 144);
+    ++video_frames;
+}
+
+static void host_shr_video(const void *data, unsigned width, unsigned height, size_t pitch)
+{
+    assert(data != NULL && width == 384 && height == 224 && pitch == 384 * sizeof(uint32_t));
+    for (unsigned i = 0; i < sizeof(shr_marker) / sizeof(shr_marker[0]); ++i)
+        shr_marker[i] = pixel(data, pitch, CL_SHR_MARKER_X, CL_SHR_MARKER_Y + i);
     ++video_frames;
 }
 
@@ -134,7 +144,17 @@ int main(int argc, char **argv)
     const unsigned previous_frames = video_frames;
     retro_run();
     assert(video_frames == previous_frames);
-    retro_deinit();
     puts("Libretro guest video, input and PCM passed");
+
+    retro_set_video_refresh(host_shr_video);
+    const struct retro_game_info shr = { .data = cl_shr_cartridge, .size = sizeof(cl_shr_cartridge) };
+    assert(retro_load_game(&shr));
+    run_pair();
+    static const uint32_t expected[] = {0x000000, 0x580000, 0xaa0808, 0xff2020};
+    assert(video_frames == previous_frames + 2);
+    assert(memcmp(shr_marker, expected, sizeof(expected)) == 0);
+    retro_unload_game();
+    retro_deinit();
+    puts("Libretro immediate SHR guest pass marker observed");
     return 0;
 }

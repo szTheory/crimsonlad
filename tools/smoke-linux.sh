@@ -83,5 +83,7 @@ fi
 wait "$frontend"
 frontend=
 printf 'Installed frontend: %s\n' "$(retroarch --version | sed -n '2p')"
+printf 'Installed test platform: %s\n' "$(uname -sm)"
+printf 'Display probe runtime: %s\n' "$(python3 --version)"
 sed -n '1,3p' "$stage/BUILD.txt"
 sha256sum "$archive" | awk '{print "Verified archive SHA-256: " $1}'

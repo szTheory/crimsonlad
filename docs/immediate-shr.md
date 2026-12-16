@@ -37,3 +37,13 @@ cartridge must halt after writing the WRAM signature. The gate then reruns
 the cartridge with the first shift count changed to 2. The flags still
 match and the guest halts at the first result comparison without writing
 the signature.
+
+## Verify the installed Linux x86-64 module
+
+Run `tools/smoke-linux.sh PATH_TO_ARCHIVE` on Linux x86-64 with the
+dependencies used by the installed CI job. It checks the archive's
+members, then links the ABI probe directly against the extracted module.
+The probe loads the same SHR cartridge and checks its guest-written pass
+pattern through the video callback. The smoke separately launches
+RetroArch with the diagnostic from the archive and observes the rendered
+locator and the input cell before, during and after a key press.
