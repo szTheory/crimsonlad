@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 typedef struct {
@@ -136,6 +137,85 @@ static void check_latch(void)
     assert(cl_devices_read(&d, 0x02000010, 1, &result) && result == (CL_PAD_A | 2u));
 }
 
+enum {
+    WORLD_ROM_SIZE = 1024,
+    WORLD_END_PAYLOAD = 0x12,
+    WORLD_END_FAILURE = 0x28
+};
+
+/* Original reset witness. Ignore the reserved header bits 4 and 5 on readback. */
+#define WORD(value) (uint8_t)(value), (uint8_t)((value) >> 8)
+static const uint8_t world_cartridge[WORLD_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0x0003), /* MOVHI 3, r0, r1 */
+    WORD(0xb021), WORD(0xd800), /* ORI d800, r1, r1 (world table base) */
+    WORD(0xb040), WORD(0x0141), /* ORI 0141, r0, r2 */
+    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] (world 0) */
+    WORD(0xb040),
+    [WORLD_END_PAYLOAD] = WORD(0x0040), /* ORI 0040, r0, r2 (END) */
+    WORD(0xd441), WORD(0x03e0), /* ST.H r2, 3e0[r1] (world 31) */
+    WORD(0xc461), WORD(0x03e0), /* LD.H 3e0[r1], r3 */
+    WORD(0xb463), WORD(0xffcf), /* ANDI ffcf, r3, r3 */
+    WORD(0xb080), WORD(0x0040), /* ORI 0040, r0, r4 (expected) */
+    WORD(0x0c64), WORD(0x8404), /* CMP r4, r3; BE +4 */
+    [WORLD_END_FAILURE] = WORD(0x6800), /* HALT on mismatch */
+    WORD(0xc461), WORD(0x0000), /* LD.H 0[r1], r3 (world 0 unchanged) */
+    WORD(0xb463), WORD(0xffcf), /* ANDI ffcf, r3, r3 */
+    WORD(0xb080), WORD(0x0141), /* ORI 0141, r0, r4 (expected) */
+    WORD(0x0c64), WORD(0x8404), /* CMP r4, r3; BE +4 */
+    WORD(0x6800),              /* HALT on mismatch */
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] (pass signature) */
+    WORD(0x6800),
+    [WORLD_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10) /* Reset jumps to offset 0. */
+};
+#undef WORD
+
+static bool run_world_cartridge(cl_machine *m, const uint8_t rom[static WORLD_ROM_SIZE])
+{
+    if (cl_load(m, rom, WORLD_ROM_SIZE) != CL_CART_OK) {
+        fputs("VIP world cartridge refused\n", stderr);
+        return false;
+    }
+    const cl_run_result stop = cl_run(m, 200);
+    if (stop != CL_RUN_BUDGET) {
+        fprintf(stderr, "VIP world witness: %s\n", cl_run_result_name(stop));
+        return false;
+    }
+    return m->cpu.halted;
+}
+
+static bool check_world_store(cl_machine *m, uint8_t wrong[static WORLD_ROM_SIZE])
+{
+    if (!run_world_cartridge(m, world_cartridge) || m->wram[0] != 0x40 || m->wram[1] != 0) {
+        fputs("VIP world guest assertion failed\n", stderr);
+        return false;
+    }
+    memcpy(wrong, world_cartridge, sizeof(world_cartridge));
+    wrong[WORLD_END_PAYLOAD] = 0;
+    /* HALT advances PC by the instruction's two bytes. */
+    const uint32_t failure_pc = CL_RESET_PC + 16u - WORLD_ROM_SIZE + WORLD_END_FAILURE + 2u;
+    if (!run_world_cartridge(m, wrong) || m->cpu.pc != failure_pc ||
+        m->wram[0] != 0 || m->wram[1] != 0) {
+        fputs("VIP world wrong-value control missed the guest comparison\n", stderr);
+        return false;
+    }
+
+    static const struct {
+        uint32_t address;
+        unsigned width;
+    } unmapped[] = {
+        {0x3d7fe, 2}, {0x3dc00, 2}, {0x3dbe1, 2}, {0x3dbe0, 1}, {0x3dbe0, 4}
+    };
+    for (size_t i = 0; i < sizeof(unmapped) / sizeof(unmapped[0]); ++i) {
+        const uint32_t address = unmapped[i].address;
+        const unsigned width = unmapped[i].width;
+        uint32_t value;
+        assert(!cl_devices_read(&m->devices, address, width, &value));
+        assert(!cl_devices_write(&m->devices, address, width, 0xffff));
+    }
+    return true;
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -147,6 +227,8 @@ int main(void)
     m = (cl_machine){0};
     check_input_audio(&m, rom);
     check_latch();
-    puts("Guest stereo, pad and VSU witnesses passed");
+    if (!check_world_store(&m, rom))
+        return 1;
+    puts("Guest stereo, pad, VSU and VIP world witnesses passed");
     return 0;
 }

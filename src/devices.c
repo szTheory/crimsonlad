@@ -4,6 +4,8 @@
 #include <string.h>
 
 enum {
+    VIP_WORLD_BASE = 0x3d800,
+    VIP_WORLD_END = VIP_WORLD_BASE + 2u * CL_VIP_WORLD_WORDS,
     VIP_PENDING = 0x5f800,
     VIP_ENABLE = 0x5f802,
     VIP_CLEAR = 0x5f804,
@@ -29,6 +31,13 @@ static bool framebuffer(uint32_t address, unsigned width)
 {
     return (width == 1 || width == 2 || width == 4) &&
            address < 0x20000u && (address & 0x7fffu) <= 0x6000u - width;
+}
+
+/* CPU halfword access to the world table. This VIP does not perform drawing. */
+static bool world_halfword(uint32_t address, unsigned width)
+{
+    return width == 2 && (address & 1u) == 0 &&
+           address >= VIP_WORLD_BASE && address < VIP_WORLD_END;
 }
 
 static uint32_t read_bytes(const uint8_t *data, unsigned width)
@@ -59,6 +68,10 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
     if (framebuffer(address, width)) {
         for (unsigned i = 0; i < width; ++i)
             vip->vram[address + i] = (uint8_t)(value >> (8u * i));
+        return true;
+    }
+    if (world_halfword(address, width)) {
+        vip->world_words[(address - VIP_WORLD_BASE) / 2u] = (uint16_t)value;
         return true;
     }
     if (width != 2)
@@ -200,6 +213,10 @@ bool cl_devices_read(const cl_devices *d, uint32_t address, unsigned width,
 {
     if (framebuffer(address, width)) {
         *value = read_bytes(d->vip.vram + address, width);
+        return true;
+    }
+    if (world_halfword(address, width)) {
+        *value = d->vip.world_words[(address - VIP_WORLD_BASE) / 2u];
         return true;
     }
     if (address < VSU_BASE) {

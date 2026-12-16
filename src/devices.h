@@ -14,6 +14,7 @@
 #define CL_HEIGHT 224u
 #define CL_PACKED_EYE (CL_WIDTH * (CL_HEIGHT / 4u))
 #define CL_AUDIO_CAPACITY 2048u
+#define CL_VIP_WORLD_WORDS (32u * 16u)
 
 enum {
     CL_PAD_A = 0x0004, CL_PAD_B = 0x0008,
@@ -32,6 +33,7 @@ typedef enum {
 
 typedef struct {
     uint8_t vram[0x20000];
+    uint16_t world_words[CL_VIP_WORLD_WORDS];
     uint8_t eye[2][CL_PACKED_EYE];
     uint16_t control;
     uint16_t pending;
