@@ -3,6 +3,7 @@
 #include "machine.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -252,6 +253,32 @@ static const uint8_t rest_cartridge[VIP_WITNESS_ROM_SIZE] = {
     WORD(0x6800),
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
 };
+
+/* LD.H from GPLT0, mask undefined bits, then compare with the expected register. */
+#define GPLT0_COMPARE(expected) \
+    WORD(0xc461), WORD(0x0060), \
+    WORD(0xb463), WORD(0x00fc), \
+    WORD(0x0c60 | (expected)), WORD(0x8404)
+static const uint8_t gplt0_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0x0005), /* MOVHI 5, r0, r1 */
+    WORD(0xb021), WORD(0xf800), /* ORI f800, r1, r1 (VIP registers) */
+    WORD(0xb040), WORD(0x1234), /* ORI 1234, r0, r2 */
+    WORD(0xd441), WORD(0x0002), /* ST.H r2, 2[r1] (INTENB sentinel) */
+    WORD(0xb040), WORD(0xa5e7), /* ORI a5e7, r0, r2 (defined bits e4) */
+    WORD(0xd441), WORD(0x0060), /* ST.H r2, 60[r1] (GPLT0) */
+    WORD(0xb080), WORD(0x00e4), /* ORI e4, r0, r4 */
+    GPLT0_COMPARE(4), WORD(0x6800),
+    WORD(0xb040), WORD(0x0018), /* ORI 18, r0, r2 */
+    WORD(0xd441), WORD(0x0060), /* ST.H r2, 60[r1] (GPLT0) */
+    GPLT0_COMPARE(2), WORD(0x6800),
+    WORD(0xd401), WORD(0x0060), /* ST.H r0, 60[r1] (GPLT0 overwrite) */
+    GPLT0_COMPARE(0), WORD(0x6800),
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd481), WORD(0x0000), /* ST.H r4, 0[r1] (pass signature) */
+    WORD(0x6800),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
+};
+#undef GPLT0_COMPARE
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -411,6 +438,31 @@ static void check_rest(cl_machine *m)
     assert(m->devices.vip.rest_duration == 0);
 }
 
+static bool check_gplt0(cl_machine *m)
+{
+    if (!run_vip_cartridge(m, gplt0_cartridge, "GPLT0"))
+        return false;
+    if (m->wram[0] != 0xe4 || m->wram[1] != 0) {
+        fprintf(stderr, "VIP GPLT0 guest comparison failed at PC=%08" PRIx32
+                        " masked read=%08" PRIx32 "\n", m->cpu.pc - 2u, m->cpu.regs[3]);
+        return false;
+    }
+
+    uint32_t value;
+    assert(cl_devices_read(&m->devices, 0x5f802, 2, &value) && value == 0x1234);
+    assert(m->devices.vip.control == 0 && m->devices.vip.pending == 0);
+    assert(!cl_devices_read(&m->devices, 0x5f860, 1, &value));
+    assert(!cl_devices_read(&m->devices, 0x5f860, 4, &value));
+    assert(!cl_devices_read(&m->devices, 0x5f861, 2, &value));
+    assert(!cl_devices_read(&m->devices, 0x5f862, 2, &value));
+    assert(!cl_devices_write(&m->devices, 0x5f860, 1, 0xff));
+    assert(!cl_devices_write(&m->devices, 0x5f860, 4, 0xff));
+    assert(!cl_devices_write(&m->devices, 0x5f861, 2, 0xff));
+    assert(!cl_devices_write(&m->devices, 0x5f862, 2, 0xff));
+    assert(cl_devices_read(&m->devices, 0x5f860, 2, &value) && (value & 0xfcu) == 0);
+    return true;
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -426,6 +478,8 @@ int main(void)
         !check_drawing_reset(&m, rom))
         return 1;
     check_rest(&m);
-    puts("Guest stereo, pad, VSU, VIP storage, drawing reset and REST witnesses passed");
+    if (!check_gplt0(&m))
+        return 1;
+    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST and GPLT0 witnesses passed");
     return 0;
 }
