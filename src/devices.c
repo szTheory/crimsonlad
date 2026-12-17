@@ -10,6 +10,8 @@ enum {
     VIP_CHARACTER_OFFSET = 0x6000,
     VIP_WORLD_BASE = 0x3d800,
     VIP_WORLD_END = VIP_WORLD_BASE + 2u * CL_VIP_WORLD_WORDS,
+    VIP_COLUMN_BASE = 0x3dc00,
+    VIP_COLUMN_END = VIP_COLUMN_BASE + 2u * CL_VIP_COLUMN_WORDS,
     VIP_PENDING = 0x5f800,
     VIP_ENABLE = 0x5f802,
     VIP_CLEAR = 0x5f804,
@@ -62,6 +64,13 @@ static bool world_halfword(uint32_t address, unsigned width)
 {
     return width == 2 && (address & 1u) == 0 &&
            address >= VIP_WORLD_BASE && address < VIP_WORLD_END;
+}
+
+/* CPU halfword access to the column table. No display timing reads it yet. */
+static bool column_halfword(uint32_t address, unsigned width)
+{
+    return width == 2 && (address & 1u) == 0 &&
+           address >= VIP_COLUMN_BASE && address < VIP_COLUMN_END;
 }
 
 /* Idle halfword registers that only store their defined bits. */
@@ -126,6 +135,10 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
     }
     if (world_halfword(address, width)) {
         vip->world_words[(address - VIP_WORLD_BASE) / 2u] = (uint16_t)value;
+        return true;
+    }
+    if (column_halfword(address, width)) {
+        vip->column_words[(address - VIP_COLUMN_BASE) / 2u] = (uint16_t)value;
         return true;
     }
     if (width != 2)
@@ -288,6 +301,10 @@ bool cl_devices_read(const cl_devices *d, uint32_t address, unsigned width,
     }
     if (world_halfword(address, width)) {
         *value = d->vip.world_words[(address - VIP_WORLD_BASE) / 2u];
+        return true;
+    }
+    if (column_halfword(address, width)) {
+        *value = d->vip.column_words[(address - VIP_COLUMN_BASE) / 2u];
         return true;
     }
     size_t offset;
