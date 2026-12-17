@@ -75,7 +75,12 @@ def main():
         finally:
             xdo("keyup", "Up")
         wait_for(lambda: 55 <= red(60, 153) <= 120, "left D-pad cell did not return to idle")
-        xdo("key", "Escape")
+        # Held, not tapped: a tap can fall between two input polls.
+        xdo("keydown", "Escape")
+        try:
+            wait_for(lambda: locate_window() is None, "RetroArch did not quit")
+        finally:
+            xdo("keyup", "Escape")
         print("RetroArch rendered the authored locator and the idle, pressed and released input cell.")
     finally:
         x11.XCloseDisplay(display)

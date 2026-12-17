@@ -5,15 +5,20 @@
 #include <string.h>
 
 enum {
-    MOV = 0x00, ADD = 0x01, CMP = 0x03, ADD_SHORT = 0x11, SHL_IMMEDIATE = 0x14, HALT = 0x1a, LDSR = 0x1c,
+    MOV = 0x00, ADD = 0x01, CMP = 0x03, SHL = 0x04, MUL = 0x08, ADD_SHORT = 0x11,
+    SHL_IMMEDIATE = 0x14, SAR_IMMEDIATE = 0x17, HALT = 0x1a, LDSR = 0x1c,
     MOVEA = 0x28, ORI = 0x2c, ANDI = 0x2d, MOVHI = 0x2f,
-    LOAD_HALF = 0x31, STORE_HALF = 0x35,
+    LOAD_BYTE = 0x30, LOAD_HALF = 0x31, LOAD_WORD = 0x33,
+    STORE_BYTE = 0x34, STORE_HALF = 0x35, STORE_WORD = 0x37,
     BE = 2, BR = 5, BNE = 10,
     VIP = 1, RESULT = 4, LEFT0 = 5, LEFT1 = 6, TEMP = 7, COUNT = 8, TEMP2 = 9, INK = 10,
     SLOT = 11, BASE = 12,
     BUSY = 13, /* Status program: four values, BUSY to BUSY + 3. */
     MINUS_ONE = 31, /* The five-bit immediate of the short ADD. */
-    PSW = 5         /* The LDSR system register number. */
+    PSW = 5, CHCW = 24, /* LDSR system register numbers. */
+    /* Route program. */
+    ADDRESS = 14, VALUE = 15, READ = 16, OTHER = 17,
+    MUL_HIGH = 30   /* MUL leaves the high word here. */
 };
 
 /* VIP registers, relative to 0x0005f800. */
@@ -308,6 +313,131 @@ static void single_program(emitter *e, cl_witness_variant variant)
     finish(e, 1); /* Only a wait that gives up comes here. */
 }
 
+/* Set check's result bit only if each compared pair is equal. `unequal` holds
+ * the branches taken by the comparisons that differ. */
+typedef struct {
+    size_t unequal[2];
+    unsigned count;
+} comparison;
+
+static void compare(emitter *e, comparison *c, unsigned reg1, unsigned reg2)
+{
+    short_op(e, CMP, reg1, reg2);
+    if (c->count < sizeof(c->unequal) / sizeof(c->unequal[0]))
+        c->unequal[c->count++] = e->at;
+    else
+        e->valid = false;
+    emit(e, 0);
+}
+
+static void pass_if_equal(emitter *e, comparison *c, unsigned check)
+{
+    pass(e, check);
+    for (unsigned i = 0; i < c->count; ++i)
+        patch_branch(e, c->unequal[i], e->at, BNE);
+    c->count = 0;
+}
+
+static void store_byte(emitter *e, unsigned base, unsigned offset, unsigned value)
+{
+    constant(e, VALUE, value);
+    long_op(e, STORE_BYTE, base, VALUE, offset);
+}
+
+/* One cell for each storage, idle register and instruction behavior that has no
+ * picture of its own. A comparison that fails leaves its cell dim and the
+ * program goes on. */
+static void route_program(emitter *e, cl_witness_variant variant)
+{
+    comparison c = {0};
+
+    /* The first and last column table halfwords. */
+    constant(e, ADDRESS, 0x0003dc00u);
+    constant(e, BASE, 0x0003dffeu);
+    constant(e, VALUE, 0x1234);
+    constant(e, OTHER, 0x5a5a);
+    long_op(e, STORE_HALF, ADDRESS, VALUE, 0);
+    long_op(e, STORE_HALF, BASE, OTHER, 0);
+    long_op(e, LOAD_HALF, ADDRESS, READ, 0);
+    compare(e, &c, VALUE, READ);
+    long_op(e, LOAD_HALF, BASE, READ, 0);
+    compare(e, &c, OTHER, READ);
+    pass_if_equal(e, &c, 0);
+
+    /* A write to the cartridge leaves its word unchanged. */
+    constant(e, ADDRESS, 0x07000000u);
+    long_op(e, LOAD_WORD, ADDRESS, VALUE, 0);
+    short_op(e, MOV, VALUE, OTHER);
+    short_op(e, ADD_SHORT, 1, OTHER);
+    long_op(e, STORE_WORD, ADDRESS, OTHER, 0);
+    long_op(e, LOAD_WORD, ADDRESS, READ, 0);
+    compare(e, &c, VALUE, READ);
+    pass_if_equal(e, &c, 1);
+
+    /* Character RAM, a word and a byte. */
+    constant(e, ADDRESS, 0x0000ffc8u);
+    constant(e, VALUE, 0xa55a3cc3u);
+    long_op(e, STORE_WORD, ADDRESS, VALUE, 0);
+    long_op(e, LOAD_WORD, ADDRESS, READ, 0);
+    compare(e, &c, VALUE, READ);
+    constant(e, ADDRESS, 0x00006009u);
+    store_byte(e, ADDRESS, 0, 0x5a);
+    long_op(e, LOAD_BYTE, ADDRESS, READ, 0);
+    compare(e, &c, VALUE, READ);
+    pass_if_equal(e, &c, 2);
+
+    /* Idle link, timer and sound writes. Reaching the next one is the pass. */
+    constant(e, ADDRESS, 0x02000000u);
+    store_byte(e, ADDRESS, 0x00, 0x14); /* CCR: external-clock start. */
+    store_byte(e, ADDRESS, 0x04, 0xff); /* CCSR */
+    store_byte(e, ADDRESS, 0x08, 0x80); /* CDTR */
+    store_byte(e, ADDRESS, 0x20, variant == CL_WITNESS_TIMER_ENABLE ? 0x01 : 0x00); /* TCR */
+    constant(e, ADDRESS, 0x01000000u);
+    for (unsigned channel = 0x440; channel <= 0x540; channel += 0x40) {
+        store_byte(e, ADDRESS, channel, 0);     /* INT, channels 2 to 6. */
+        store_byte(e, ADDRESS, channel + 4, 0); /* LRV */
+    }
+    pass(e, 3);
+
+    constant(e, VALUE, 3);
+    constant(e, OTHER, 31);
+    short_op(e, SHL, OTHER, VALUE);
+    constant(e, READ, 0x80000000u);
+    compare(e, &c, READ, VALUE);
+    pass_if_equal(e, &c, 4);
+
+    constant(e, VALUE, 0x80000000u);
+    short_op(e, SAR_IMMEDIATE, 31, VALUE);
+    constant(e, READ, 0xffffffffu);
+    compare(e, &c, READ, VALUE);
+    pass_if_equal(e, &c, 5);
+
+    constant(e, VALUE, 0xfffffffdu); /* -3 */
+    constant(e, OTHER, 5);
+    short_op(e, MUL, VALUE, OTHER);
+    constant(e, READ,
+             variant == CL_WITNESS_WRONG_EXPECTATION ? 0xfffffff0u : 0xfffffff1u);
+    compare(e, &c, READ, OTHER);
+    constant(e, READ, 0xffffffffu);
+    compare(e, &c, READ, MUL_HIGH);
+    pass_if_equal(e, &c, 6);
+
+    /* PSW 0x8001 keeps NP and sets Z, which the arithmetic had cleared. Then
+     * the cache control register takes its enable bit. */
+    constant(e, VALUE, 0x8001);
+    constant(e, OTHER, 2);
+    constant(e, READ, 1);
+    short_op(e, ADD_SHORT, 1, READ);
+    short_op(e, LDSR, PSW, VALUE);
+    const size_t clear = e->at;
+    emit(e, 0);
+    short_op(e, LDSR, CHCW, OTHER);
+    pass(e, 7);
+    patch_branch(e, clear, e->at, BNE);
+
+    finish(e, CL_WITNESS_CELLS);
+}
+
 bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
                      cl_witness_variant variant)
 {
@@ -321,6 +451,10 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
         supported |= variant == CL_WITNESS_EARLY_WRITE || variant == CL_WITNESS_DRAWABLE_WORLD;
         break;
     case CL_WITNESS_SINGLE: supported |= variant == CL_WITNESS_DRAWING_OFF; break;
+    case CL_WITNESS_ROUTE:
+        supported |= variant == CL_WITNESS_WRONG_EXPECTATION ||
+                     variant == CL_WITNESS_TIMER_ENABLE;
+        break;
     default: supported = false; break;
     }
     if (!supported)
@@ -333,6 +467,7 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
     case CL_WITNESS_INTERRUPT: interrupt_program(&e, variant); break;
     case CL_WITNESS_BUFFERS: buffers_program(&e, variant); break;
     case CL_WITNESS_SINGLE: single_program(&e, variant); break;
+    case CL_WITNESS_ROUTE: route_program(&e, variant); break;
     }
     write_jump(rom, CODE_END, 0); /* The reset vector enters at offset 0. */
     return e.valid;

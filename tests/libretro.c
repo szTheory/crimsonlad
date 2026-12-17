@@ -9,6 +9,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static bool up;
@@ -408,6 +409,54 @@ static void check_presentation(void)
     puts("Libretro drawing and presentation witnesses passed");
 }
 
+static void check_route_witness(void)
+{
+    uint32_t cells[CL_WITNESS_CELLS];
+    run_witness(CL_WITNESS_ROUTE, CL_WITNESS_POSITIVE, 5, cells);
+    for (unsigned i = 0; i < CL_WITNESS_CELLS; ++i)
+        assert(cells[i] == 0xff2020);
+    assert(stop_messages == 0);
+    /* One wrong expected value dims its own cell, the MUL one, alone. */
+    run_witness(CL_WITNESS_ROUTE, CL_WITNESS_WRONG_EXPECTATION, 5, cells);
+    for (unsigned i = 0; i < CL_WITNESS_CELLS; ++i)
+        assert(cells[i] == (i == 6 ? 0x580000u : 0xff2020u));
+    assert(stop_messages == 0);
+    /* A refused value stops the guest before any cell is drawn. */
+    run_witness(CL_WITNESS_ROUTE, CL_WITNESS_TIMER_ENABLE, 5, cells);
+    for (unsigned i = 0; i < CL_WITNESS_CELLS; ++i)
+        assert(cells[i] == 0);
+    assert(stop_messages == 1);
+    assert(strstr(last_stop, "unmapped guest bus access at PC=") != NULL);
+    puts("Libretro route witness passed");
+}
+
+/* Guest time over host time for a drawing program under the default option.
+ * The floor is chosen and applies to the installed probe only, which is given a
+ * cartridge path and is always an optimized, unsanitized build. */
+static bool check_margin(bool enforce)
+{
+    const unsigned timed_frames = 150; /* Three guest seconds. */
+    option_supported = false;
+    load_witness(CL_WITNESS_BUFFERS, CL_WITNESS_POSITIVE);
+    struct timespec start, end;
+    assert(timespec_get(&start, TIME_UTC) == TIME_UTC);
+    for (unsigned i = 0; i < timed_frames; ++i)
+        retro_run();
+    assert(timespec_get(&end, TIME_UTC) == TIME_UTC);
+    assert(stop_messages == 0);
+    retro_unload_game();
+    const double elapsed = (double)(end.tv_sec - start.tv_sec) +
+                           (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+    assert(elapsed > 0);
+    const double margin = timed_frames / 50.0 / elapsed;
+    printf("Real-time margin: %.1fx\n", margin);
+    if (enforce && margin < 1.0) {
+        fputs("Core runs slower than real time\n", stderr);
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -487,6 +536,8 @@ int main(int argc, char **argv)
     set_option("disabled"); /* Raw output, so averaging cannot hide a swap fault. */
     check_double_buffer();
     check_presentation();
+    check_route_witness();
+    const bool fast_enough = check_margin(argc == 2);
     retro_deinit();
-    return 0;
+    return fast_enough ? 0 : 1;
 }

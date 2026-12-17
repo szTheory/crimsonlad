@@ -33,7 +33,9 @@ typedef enum {
                           * drawing in each game frame, buffers alternating. */
     CL_WITNESS_INTERRUPT, /* Cells: running, survived two frame starts. */
     CL_WITNESS_BUFFERS,   /* One moving cell, drawn into the hidden buffer. */
-    CL_WITNESS_SINGLE     /* One still cell, drawn into framebuffer 0 only. */
+    CL_WITNESS_SINGLE,    /* One still cell, drawn into framebuffer 0 only. */
+    CL_WITNESS_ROUTE      /* Cells: column table, ROM write, direct VRAM, idle
+                           * writes, SHL, SAR, MUL, LDSR. */
 } cl_witness_kind;
 
 typedef enum {
@@ -42,7 +44,9 @@ typedef enum {
     CL_WITNESS_INTERRUPTS_OPEN, /* Interrupt: PSW leaves interrupts unmasked. */
     CL_WITNESS_EARLY_WRITE,     /* Buffers: write before drawing is idle. */
     CL_WITNESS_DRAWING_OFF,     /* Status and single: XPEN is never set. */
-    CL_WITNESS_DRAWABLE_WORLD   /* Buffers: world 31 would show. */
+    CL_WITNESS_DRAWABLE_WORLD,  /* Buffers: world 31 would show. */
+    CL_WITNESS_WRONG_EXPECTATION, /* Route: the MUL low word is expected wrong. */
+    CL_WITNESS_TIMER_ENABLE       /* Route: the timer is enabled, which stops. */
 } cl_witness_variant;
 
 /* Emit an original raw V810 cartridge with a reset vector. Returns false for
