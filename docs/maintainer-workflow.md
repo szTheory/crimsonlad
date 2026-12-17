@@ -18,6 +18,26 @@ To probe a locally held cartridge, build `tools/replay.c` with
 budget, has a 60-second host watchdog and prints no path. It exits 0 when
 the budget is reached, 2 on a guest stop and 1 on a usage or file error.
 
+To check a cartridge's picture and D-pad response, build
+`tools/check-picture.c` with `src/machine.c`, `src/devices.c` and
+`src/libretro.c`. It takes a ROM and an expectation file, drives the core as a
+libretro frontend, prints numbers and fixed text, has a 120-second watchdog and
+writes no file. It exits 0 when the check passes, 2 when it fails and 1 on a
+usage, file or refusal error. A uniform or black picture always fails. The
+expectation has one line for each of ten keys, where a region is
+`count x0 y0 x1 y1`:
+
+| Key | Fields |
+| --- | --- |
+| `budget` | frames from reset to the picture |
+| `press`, `after_press` | frames a direction is pressed, then released |
+| `hold`, `after_hold` | frames a direction is held, then released |
+| `picture` | region of lit pixels, then a hash of 16 hex digits |
+| `up`, `down`, `left`, `right` | region that got darker, then region that got brighter |
+
+The gate runs it on authored pad cartridges. Runs on locally held cartridges,
+and their expectations, stay outside the public tree and outside CI.
+
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. Require the Actions job when
 configuring branch protection. Review staged content and package contents as

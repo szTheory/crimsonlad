@@ -39,6 +39,9 @@ moving content can show as two dim positions. Turning it off shows each
 buffer as displayed. Programs without drawing enabled, including the bundled
 diagnostic, look the same either way.
 
+If a program reaches something the core does not support, the core stops it,
+keeps the last picture and shows one message with the reason and guest address.
+
 ## Verification scope
 
 The installed Linux smoke launches the release archive's core and cartridge
