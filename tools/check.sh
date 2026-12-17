@@ -16,6 +16,62 @@ trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
 set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wstrict-prototypes -Isrc -Ifixtures -isystem third_party
 
+# The core source, info file and package guide must name the same version.
+versions_agree() {
+    core=$(sed -n 's/^#define CORE_VERSION "\(.*\)"$/\1/p' "$1")
+    info=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$2")
+    guide=$(sed -n '1s/^# CrimsonLad \(.*\) preview$/\1/p' "$3")
+    [ -n "$core" ] && [ "$core" = "$info" ] && [ "$core" = "$guide" ]
+}
+tracked_info=retroarch/crimsonlad_libretro.info
+if ! versions_agree src/libretro.c "$tracked_info" docs/preview.md; then
+    printf '%s\n' 'Version strings disagree' >&2
+    exit 1
+fi
+sed 's/^display_version = .*/display_version = "0.0.0-other"/' "$tracked_info" >"$scratch/other.info"
+if versions_agree src/libretro.c "$scratch/other.info" docs/preview.md; then
+    printf '%s\n' 'Version check accepted a different info file' >&2
+    exit 1
+fi
+printf '%s\n' 'Version strings agree'
+
+# Run the replay probe and require an exit status.
+expect_replay() {
+    want=$1
+    shift
+    status=0
+    "$scratch/replay" "$@" >"$scratch/replay.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ]; then
+        cat "$scratch/replay.log" >&2
+        printf '%s\n' "Replay probe exited $status, expected $want" >&2
+        exit 1
+    fi
+}
+expect_replay_output() {
+    if ! grep -q "$1" "$scratch/replay.log"; then
+        cat "$scratch/replay.log" >&2
+        printf '%s\n' "Replay probe did not report: $1" >&2
+        exit 1
+    fi
+}
+check_replay() {
+    "$scratch/make-diagnostic" "$scratch/diagnostic.vb"
+    expect_replay 0 "$scratch/diagnostic.vb" 1000000
+    expect_replay_output 'guest budget exhausted'
+    head -c 1024 /dev/zero | LC_ALL=C tr '\0' '\377' >"$scratch/stop.vb"
+    expect_replay 2 "$scratch/stop.vb" 1000000
+    expect_replay_output 'unsupported guest opcode at PC=fffffff0'
+    expect_replay 1 "$scratch/absent-cartridge.vb" 1000000
+    if grep -qF -e absent-cartridge -e "$scratch" "$scratch/replay.log"; then
+        printf '%s\n' 'Replay probe printed a path' >&2
+        exit 1
+    fi
+    for budget in 0 12x 4294967296; do
+        expect_replay 1 "$scratch/diagnostic.vb" "$budget"
+    done
+    printf '%s\n' 'Replay probe checks passed'
+}
+
 # Build and run every test with the given compiler flags.
 run_tests() {
     "$compiler" "$@" src/machine.c src/devices.c tests/witness.c -o "$scratch/witness"
@@ -30,6 +86,9 @@ run_tests() {
     "$scratch/devices"
     "$compiler" "$@" src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tests/libretro.c -o "$scratch/libretro"
     "$scratch/libretro"
+    "$compiler" "$@" src/machine.c src/devices.c tools/replay.c -o "$scratch/replay"
+    "$compiler" "$@" fixtures/diagnostic.c tools/make-diagnostic.c -o "$scratch/make-diagnostic"
+    check_replay
 }
 run_tests "$@" -O2
 # UBSan reports and exits 0 unless recovery is off.
@@ -56,7 +115,7 @@ expect_report heap heap-buffer-overflow
 expect_report overflow 'signed integer overflow'
 printf '%s\n' 'Sanitizer canaries failed as required'
 
-for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c; do
+for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tools/replay.c; do
     case $analyzer in
         clang) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
                    "$source" -o "$scratch/analysis.plist" ;;

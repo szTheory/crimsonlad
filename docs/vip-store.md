@@ -28,7 +28,8 @@ addresses are refused. It uses project-authored cartridges.
 The pinned demo is a homebrew cartridge held locally and not distributed
 with this project. It was run on a clean v0.3 archive and the current
 source with `tools/replay-shl-demo.c`, normal reset, a 4,000,000-guest-clock
-budget and a five-second host watchdog.
+budget and a five-second host watchdog. That probe is the one that existed
+at revision `19a0a98`; `tools/replay.c` replaces it.
 
 | Core | First unmapped halfword store | PC | Instruction | Guest clocks |
 | --- | --- | --- | --- | ---: |

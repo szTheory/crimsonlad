@@ -24,7 +24,8 @@ the result assertion, before writing the pass signature.
 A homebrew cartridge held locally, and not distributed with this project,
 was run on the v0.2 core and the corrected source. Both runs used normal
 cartridge reset, `tools/replay-shl-demo.c`, a 4,000,000-guest-clock budget
-and a five-second host watchdog.
+and a five-second host watchdog. That probe is the one that existed at
+revision `19a0a98`; `tools/replay.c` replaces it.
 
 | Core | First stop | PC | Instruction | Guest clocks |
 | --- | --- | --- | --- | ---: |
