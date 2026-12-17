@@ -22,8 +22,13 @@ enum {
     VIP_DRAW_CONTROL = 0x5f842,
     VIP_DRAW_RESET = 0x0001,
     VIP_DRAW_INTERRUPTS = 0xe000, /* TIMEERR, XPEND and SBHIT. */
+    VIP_OBJECT_GROUPS = 0x5f848,
     VIP_BG_PALETTES = 0x5f860,
+    VIP_OBJ_PALETTES = 0x5f868,
+    VIP_BACKGROUND = 0x5f870,
     VIP_PALETTE_FIELDS = 0x00fc, /* Two bits each for character pixel codes 1–3. */
+    VIP_OBJECT_END_FIELDS = 0x03ff,
+    VIP_BACKGROUND_FIELDS = 0x0003,
     VIP_GAME_START = 0x0008,
     VIP_FRAME_START = 0x0010,
     VIP_DISPLAY = 0x0002,
@@ -66,7 +71,10 @@ static const struct {
     size_t offset; /* First uint16_t element in cl_vip. */
     uint16_t mask;
 } vip_blocks[] = {
-    {VIP_BG_PALETTES, 4, offsetof(cl_vip, bg_palette), VIP_PALETTE_FIELDS}
+    {VIP_OBJECT_GROUPS, 4, offsetof(cl_vip, object_group_end), VIP_OBJECT_END_FIELDS},
+    {VIP_BG_PALETTES, 4, offsetof(cl_vip, bg_palette), VIP_PALETTE_FIELDS},
+    {VIP_OBJ_PALETTES, 4, offsetof(cl_vip, obj_palette), VIP_PALETTE_FIELDS},
+    {VIP_BACKGROUND, 1, offsetof(cl_vip, background_color), VIP_BACKGROUND_FIELDS}
 };
 
 /* Only an aligned halfword inside a block selects an element. */

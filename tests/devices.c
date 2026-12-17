@@ -301,24 +301,102 @@ static const uint8_t gplt1_cartridge[VIP_WITNESS_ROM_SIZE] = {
 };
 #undef GPLT_COMPARE
 
+/* Byte offsets of the instructions that the controls patch or expect to halt. */
+enum {
+    BOOT_JPLT0_DISPLACEMENT = 62,
+    BOOT_SPT2_STORE = 116,
+    BOOT_GPLT2_FAILURE = 144,
+    BOOT_SPT2_FAILURE = 306,
+    BOOT_GPLT3_CLEAR = 330,
+    BOOT_GPLT3_CLEAR_FAILURE = 396
+};
+
+#define BOOT_STORE(value, offset) \
+    WORD(0xb040), WORD(value), /* ORI value, r0, r2 */ \
+    WORD(0xd441), WORD(offset) /* ST.H r2, offset[r1] */
+#define BOOT_CLEAR(offset) WORD(0xd401), WORD(offset) /* ST.H r0, offset[r1] */
 /* Load a register, mask undefined bits, then skip the following HALT on equality. */
-#define BOOT_COMPARE(offset, mask, expected) \
+#define BOOT_COMPARE(offset, mask, reg) \
     WORD(0xc461), WORD(offset), \
     WORD(0xb463), WORD(mask), \
-    WORD(0x0c60 | (expected)), WORD(0x8404)
+    WORD(0x0c60 | (reg)), WORD(0x8404)
+#define BOOT_EXPECT(value, offset, mask) \
+    WORD(0xb080), WORD(value), /* ORI value, r0, r4 */ \
+    BOOT_COMPARE(offset, mask, 4), WORD(0x6800)
+
+/* Sentinels, then write all, compare all, clear all and compare all again.
+   SPT values set bits 9 and 8. Palette, BKCOL and SPT values also set
+   undefined bits. */
 static const uint8_t boot_registers_cartridge[VIP_WITNESS_ROM_SIZE] = {
     WORD(0xbc20), WORD(0x0005), /* MOVHI 5, r0, r1 */
     WORD(0xb021), WORD(0xf800), /* ORI f800, r1, r1 (VIP registers) */
-    WORD(0xb040), WORD(0xa51f), /* ORI a51f, r0, r2 (defined bits 1c) */
-    WORD(0xd441), WORD(0x0064), /* ST.H r2, 64[r1] (GPLT2) */
-    WORD(0xb080), WORD(0x001c), /* ORI 1c, r0, r4 */
-    BOOT_COMPARE(0x0064, 0x00fc, 4), WORD(0x6800),
+    BOOT_STORE(0x1234, 0x0002), /* INTENB */
+    BOOT_STORE(0x0011, 0x0024), /* BRTA */
+    BOOT_STORE(0xa5e7, 0x0060), /* GPLT0 */
+    BOOT_STORE(0xa57b, 0x0062), /* GPLT1 */
+
+    BOOT_STORE(0xa51f, 0x0064), /* GPLT2 */
+    BOOT_STORE(0xa52f, 0x0066), /* GPLT3 */
+    BOOT_STORE(0xa543, 0x0068), /* JPLT0 */
+    BOOT_STORE(0xa557, 0x006a), /* JPLT1 */
+    BOOT_STORE(0xa59b, 0x006c), /* JPLT2 */
+    BOOT_STORE(0xa5cf, 0x006e), /* JPLT3 */
+    BOOT_STORE(0xa506, 0x0070), /* BKCOL */
+    BOOT_STORE(0xff11, 0x0048), /* SPT0 */
+    BOOT_STORE(0xff22, 0x004a), /* SPT1 */
+    WORD(0xb040), WORD(0xff33),
+    [BOOT_SPT2_STORE] = WORD(0xd441), WORD(0x004c), /* SPT2 */
+    BOOT_STORE(0xff44, 0x004e), /* SPT3 */
+
+    BOOT_EXPECT(0x001c, 0x0064, 0x00fc),
+    BOOT_EXPECT(0x002c, 0x0066, 0x00fc),
+    BOOT_EXPECT(0x0040, 0x0068, 0x00fc),
+    BOOT_EXPECT(0x0054, 0x006a, 0x00fc),
+    BOOT_EXPECT(0x0098, 0x006c, 0x00fc),
+    BOOT_EXPECT(0x00cc, 0x006e, 0x00fc),
+    BOOT_EXPECT(0x0002, 0x0070, 0x0003),
+    BOOT_EXPECT(0x0311, 0x0048, 0x03ff),
+    BOOT_EXPECT(0x0322, 0x004a, 0x03ff),
+    BOOT_EXPECT(0x0333, 0x004c, 0x03ff),
+    BOOT_EXPECT(0x0344, 0x004e, 0x03ff),
+
+    BOOT_CLEAR(0x0064),
+    [BOOT_GPLT3_CLEAR] = BOOT_CLEAR(0x0066),
+    BOOT_CLEAR(0x0068),
+    BOOT_CLEAR(0x006a),
+    BOOT_CLEAR(0x006c),
+    BOOT_CLEAR(0x006e),
+    BOOT_CLEAR(0x0070),
+    BOOT_CLEAR(0x0048),
+    BOOT_CLEAR(0x004a),
+    BOOT_CLEAR(0x004c),
+    BOOT_CLEAR(0x004e),
+
+    BOOT_COMPARE(0x0064, 0x00fc, 0), WORD(0x6800),
+    BOOT_COMPARE(0x0066, 0x00fc, 0), WORD(0x6800),
+    BOOT_COMPARE(0x0068, 0x00fc, 0), WORD(0x6800),
+    BOOT_COMPARE(0x006a, 0x00fc, 0), WORD(0x6800),
+    BOOT_COMPARE(0x006c, 0x00fc, 0), WORD(0x6800),
+    BOOT_COMPARE(0x006e, 0x00fc, 0), WORD(0x6800),
+    BOOT_COMPARE(0x0070, 0x0003, 0), WORD(0x6800),
+    BOOT_COMPARE(0x0048, 0x03ff, 0), WORD(0x6800),
+    BOOT_COMPARE(0x004a, 0x03ff, 0), WORD(0x6800),
+    BOOT_COMPARE(0x004c, 0x03ff, 0), WORD(0x6800),
+    BOOT_COMPARE(0x004e, 0x03ff, 0), WORD(0x6800),
+
+    BOOT_EXPECT(0x1234, 0x0002, 0xffff), /* INTENB */
+    BOOT_EXPECT(0x0011, 0x0024, 0x00ff), /* BRTA */
+    BOOT_EXPECT(0x00e4, 0x0060, 0x00fc), /* GPLT0 */
+    BOOT_EXPECT(0x0078, 0x0062, 0x00fc), /* GPLT1 */
     WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
     WORD(0xd481), WORD(0x0000), /* ST.H r4, 0[r1] (pass signature) */
     WORD(0x6800),
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
 };
+#undef BOOT_EXPECT
 #undef BOOT_COMPARE
+#undef BOOT_CLEAR
+#undef BOOT_STORE
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -524,16 +602,89 @@ static bool check_gplt1(cl_machine *m)
     return true;
 }
 
-static bool check_boot_registers(cl_machine *m)
+static bool expect_boot_failure(cl_machine *m, const uint8_t wrong[static VIP_WITNESS_ROM_SIZE],
+                                unsigned failure, uint32_t masked_read, const char *name)
+{
+    /* HALT advances PC by the instruction's two bytes. */
+    const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE + failure + 2u;
+    if (!run_vip_cartridge(m, wrong, "boot register") || m->cpu.pc != failure_pc ||
+        m->cpu.regs[3] != masked_read || m->wram[0] != 0 || m->wram[1] != 0) {
+        fprintf(stderr, "VIP boot register %s control missed the guest comparison: PC=%08"
+                        PRIx32 " masked read=%08" PRIx32 "\n",
+                name, m->cpu.pc - 2u, m->cpu.regs[3]);
+        return false;
+    }
+    return true;
+}
+
+static bool check_boot_registers(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
     if (!run_vip_cartridge(m, boot_registers_cartridge, "boot register"))
         return false;
-    if (m->wram[0] != 0x1c || m->wram[1] != 0) {
+    if (m->wram[0] != 0x78 || m->wram[1] != 0) {
         fprintf(stderr, "VIP boot register guest comparison failed at PC=%08" PRIx32
                         " masked read=%08" PRIx32 "\n", m->cpu.pc - 2u, m->cpu.regs[3]);
         return false;
     }
-    return true;
+    assert(m->devices.vip.control == 0 && m->devices.vip.pending == 0);
+
+    static const struct {
+        uint32_t address;
+        uint32_t mask;
+    } registers[] = {
+        {0x5f864, 0x00fc}, {0x5f866, 0x00fc},
+        {0x5f868, 0x00fc}, {0x5f86a, 0x00fc}, {0x5f86c, 0x00fc}, {0x5f86e, 0x00fc},
+        {0x5f870, 0x0003},
+        {0x5f848, 0x03ff}, {0x5f84a, 0x03ff}, {0x5f84c, 0x03ff}, {0x5f84e, 0x03ff}
+    };
+    const size_t register_count = sizeof(registers) / sizeof(registers[0]);
+    uint32_t value;
+    assert(cl_devices_write(&m->devices, 0x3d800, 2, 0x1357));
+    assert(cl_devices_write(&m->devices, 0x06000, 2, 0x2468));
+    for (size_t i = 0; i < register_count; ++i)
+        assert(cl_devices_write(&m->devices, registers[i].address, 2, UINT32_C(0xffffffff)));
+    for (size_t i = 0; i < register_count; ++i) {
+        assert(cl_devices_read(&m->devices, registers[i].address, 2, &value));
+        assert((value & registers[i].mask) == registers[i].mask);
+    }
+
+    static const struct {
+        uint32_t address;
+        unsigned width;
+    } unmapped[] = {
+        {0x5f844, 2}, {0x5f846, 2}, {0x5f850, 2}, {0x5f85e, 2}, {0x5f872, 2},
+        {0x5f849, 2}, {0x5f84f, 2}, {0x5f861, 2}, {0x5f867, 2}, {0x5f869, 2},
+        {0x5f86f, 2}, {0x5f871, 2},
+        {0x5f848, 1}, {0x5f848, 4}, {0x5f860, 1}, {0x5f860, 4},
+        {0x5f868, 1}, {0x5f868, 4}, {0x5f870, 1}, {0x5f870, 4}
+    };
+    for (size_t i = 0; i < sizeof(unmapped) / sizeof(unmapped[0]); ++i) {
+        assert(!cl_devices_read(&m->devices, unmapped[i].address, unmapped[i].width, &value));
+        assert(!cl_devices_write(&m->devices, unmapped[i].address, unmapped[i].width, 0));
+    }
+
+    for (size_t i = 0; i < register_count; ++i) {
+        assert(cl_devices_read(&m->devices, registers[i].address, 2, &value));
+        assert((value & registers[i].mask) == registers[i].mask);
+    }
+    assert(cl_devices_read(&m->devices, 0x5f860, 2, &value) && (value & 0xfcu) == 0xe4);
+    assert(cl_devices_read(&m->devices, 0x5f862, 2, &value) && (value & 0xfcu) == 0x78);
+    assert(cl_devices_read(&m->devices, 0x5f802, 2, &value) && value == 0x1234);
+    assert(cl_devices_read(&m->devices, 0x5f824, 2, &value) && (value & 0xffu) == 0x11);
+    assert(cl_devices_read(&m->devices, 0x3d800, 2, &value) && value == 0x1357);
+    assert(cl_devices_read(&m->devices, 0x06000, 2, &value) && value == 0x2468);
+
+    memcpy(wrong, boot_registers_cartridge, sizeof(boot_registers_cartridge));
+    memset(wrong + BOOT_SPT2_STORE, 0, 4); /* Two MOV r0, r0. */
+    if (!expect_boot_failure(m, wrong, BOOT_SPT2_FAILURE, 0, "dropped write"))
+        return false;
+    memcpy(wrong, boot_registers_cartridge, sizeof(boot_registers_cartridge));
+    memset(wrong + BOOT_GPLT3_CLEAR, 0, 4);
+    if (!expect_boot_failure(m, wrong, BOOT_GPLT3_CLEAR_FAILURE, 0x2c, "dropped overwrite"))
+        return false;
+    memcpy(wrong, boot_registers_cartridge, sizeof(boot_registers_cartridge));
+    wrong[BOOT_JPLT0_DISPLACEMENT] = 0x64; /* GPLT2 */
+    return expect_boot_failure(m, wrong, BOOT_GPLT2_FAILURE, 0x40, "aliased store");
 }
 
 int main(void)
@@ -551,8 +702,8 @@ int main(void)
         !check_drawing_reset(&m, rom))
         return 1;
     check_rest(&m);
-    if (!check_gplt0(&m) || !check_gplt1(&m) || !check_boot_registers(&m))
+    if (!check_gplt0(&m) || !check_gplt1(&m) || !check_boot_registers(&m, rom))
         return 1;
-    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST and GPLT0/GPLT1 witnesses passed");
+    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register witnesses passed");
     return 0;
 }
