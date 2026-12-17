@@ -72,6 +72,39 @@ check_replay() {
     printf '%s\n' 'Replay probe checks passed'
 }
 
+# Run the picture checker and require an exit status and a message.
+expect_picture() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$scratch/check-picture" "$@" >"$scratch/picture.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -q "$message" "$scratch/picture.log"; then
+        cat "$scratch/picture.log" >&2
+        printf '%s\n' "Picture checker exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+# The expectation describes the cells of the authored pad cartridge only.
+check_picture() {
+    "$scratch/make-pad-witness" positive "$scratch/pad.vb"
+    printf '%s\n' 'budget 10' 'press 10' 'after_press 20' 'hold 60' 'after_hold 20' \
+        'picture 256 64 64 263 71 058a703da34ed325' \
+        'up 64 64 64 71 71 64 96 64 103 71' \
+        'down 64 128 64 135 71 64 160 64 167 71' \
+        'left 64 192 64 199 71 64 224 64 231 71' \
+        'right 64 256 64 263 71 64 288 64 295 71' >"$scratch/pad.expect"
+    expect_picture 0 'picture check passed' "$scratch/pad.vb" "$scratch/pad.expect"
+    cat "$scratch/picture.log"
+    if grep -qF -e "$scratch" "$scratch/picture.log"; then
+        printf '%s\n' 'Picture checker printed a path' >&2
+        exit 1
+    fi
+    sed 's/^picture 256 /picture 255 /' "$scratch/pad.expect" >"$scratch/lit.expect"
+    expect_picture 2 'picture does not match' "$scratch/pad.vb" "$scratch/lit.expect"
+    printf '%s\n' 'Picture checker controls passed'
+}
+
 # Build and run every test with the given compiler flags.
 run_tests() {
     "$compiler" "$@" src/machine.c src/devices.c tests/witness.c -o "$scratch/witness"
@@ -92,6 +125,10 @@ run_tests() {
     "$compiler" "$@" src/machine.c src/devices.c tools/replay.c -o "$scratch/replay"
     "$compiler" "$@" fixtures/diagnostic.c tools/make-diagnostic.c -o "$scratch/make-diagnostic"
     check_replay
+    "$compiler" "$@" fixtures/witness-cart.c tests/make-pad-witness.c -o "$scratch/make-pad-witness"
+    "$compiler" "$@" src/machine.c src/devices.c src/libretro.c tools/check-picture.c \
+        -o "$scratch/check-picture"
+    check_picture
 }
 run_tests "$@" -O2
 # UBSan reports and exits 0 unless recovery is off.

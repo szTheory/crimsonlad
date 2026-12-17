@@ -25,6 +25,10 @@
 #define CL_WITNESS_SINGLE_X CL_WITNESS_MOVING_X(0)
 #define CL_WITNESS_SINGLE_Y 112u
 
+/* The pad program draws one cell for Up, Down, Left and Right at moving slot
+ * 2 * direction, after three frame starts, and moves a direction's cell to the
+ * next slot while that direction is held. */
+
 /* Iterations of one guest wait before it gives up and shows the results. */
 #define CL_WITNESS_WAIT_BOUND 100000u
 
@@ -34,8 +38,9 @@ typedef enum {
     CL_WITNESS_INTERRUPT, /* Cells: running, survived two frame starts. */
     CL_WITNESS_BUFFERS,   /* One moving cell, drawn into the hidden buffer. */
     CL_WITNESS_SINGLE,    /* One still cell, drawn into framebuffer 0 only. */
-    CL_WITNESS_ROUTE      /* Cells: column table, ROM write, direct VRAM, idle
+    CL_WITNESS_ROUTE,     /* Cells: column table, ROM write, direct VRAM, idle
                            * writes, SHL, SAR, MUL, LDSR. */
+    CL_WITNESS_PAD        /* One cell for each left D-pad direction. */
 } cl_witness_kind;
 
 typedef enum {

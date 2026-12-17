@@ -18,7 +18,9 @@ enum {
     PSW = 5, CHCW = 24, /* LDSR system register numbers. */
     /* Route program. */
     ADDRESS = 14, VALUE = 15, READ = 16, OTHER = 17,
-    MUL_HIGH = 30   /* MUL leaves the high word here. */
+    MUL_HIGH = 30,  /* MUL leaves the high word here. */
+    /* Pad program. */
+    PAD = 18, PAD_HIGH = 19
 };
 
 /* VIP registers, relative to 0x0005f800. */
@@ -344,6 +346,58 @@ static void store_byte(emitter *e, unsigned base, unsigned offset, unsigned valu
     long_op(e, STORE_BYTE, base, VALUE, offset);
 }
 
+/* Read the pad by software, as the diagnostic does, and keep its high byte. */
+static void read_pad(emitter *e)
+{
+    store_byte(e, PAD, 0x28, 0x84);
+    const size_t busy = e->at;
+    long_op(e, LOAD_BYTE, PAD, TEMP, 0x28);
+    long_op(e, ANDI, TEMP, TEMP, 2);
+    branch(e, busy, BNE);
+    long_op(e, LOAD_BYTE, PAD, PAD_HIGH, 0x14);
+}
+
+/* Nothing is drawing: the cells go straight into framebuffer 0, which stays on
+ * display. The picture stays black until the third frame start. */
+static void pad_program(emitter *e)
+{
+    /* Up, Down, Left and Right in the pad's high byte. */
+    static const unsigned bits[] = {0x08, 0x04, 0x02, 0x01};
+    const unsigned directions = sizeof(bits) / sizeof(bits[0]);
+    register_write(e, DPCTRL, 0x0202);
+    for (unsigned frame = 0; frame < 3; ++frame) {
+        register_write(e, INTCLR, FRAME_START);
+        wait_bits(e, INTPND, FRAME_START, true);
+    }
+    long_op(e, MOVEA, 0, INK, 0xffff);
+    for (unsigned d = 0; d < directions; ++d)
+        cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d), CL_WITNESS_MOVING_Y);
+
+    constant(e, PAD, 0x02000000u);
+    const size_t loop = e->at;
+    register_write(e, INTCLR, FRAME_START);
+    wait_bits(e, INTPND, FRAME_START, true);
+    read_pad(e);
+    for (unsigned d = 0; d < directions; ++d) {
+        long_op(e, ANDI, PAD_HIGH, TEMP, bits[d]);
+        const size_t released = e->at;
+        emit(e, 0);
+        long_op(e, MOVEA, 0, INK, 0);
+        cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d), CL_WITNESS_MOVING_Y);
+        long_op(e, MOVEA, 0, INK, 0xffff);
+        cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d + 1u), CL_WITNESS_MOVING_Y);
+        patch_branch(e, released, e->at, BE);
+    }
+    /* The loop is longer than a conditional branch reaches. */
+    const size_t back = e->at;
+    emit(e, 0);
+    emit(e, 0);
+    if (e->valid)
+        write_jump(e->bytes, back, loop);
+
+    finish(e, 0); /* Only a wait that gives up comes here. */
+}
+
 /* One cell for each storage, idle register and instruction behavior that has no
  * picture of its own. A comparison that fails leaves its cell dim and the
  * program goes on. */
@@ -455,6 +509,7 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
         supported |= variant == CL_WITNESS_WRONG_EXPECTATION ||
                      variant == CL_WITNESS_TIMER_ENABLE;
         break;
+    case CL_WITNESS_PAD: break;
     default: supported = false; break;
     }
     if (!supported)
@@ -468,6 +523,7 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
     case CL_WITNESS_BUFFERS: buffers_program(&e, variant); break;
     case CL_WITNESS_SINGLE: single_program(&e, variant); break;
     case CL_WITNESS_ROUTE: route_program(&e, variant); break;
+    case CL_WITNESS_PAD: pad_program(&e); break;
     }
     write_jump(rom, CODE_END, 0); /* The reset vector enters at offset 0. */
     return e.valid;
