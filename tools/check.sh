@@ -94,6 +94,10 @@ run_tests "$@" -O2
 # UBSan reports and exits 0 unless recovery is off.
 sanitize='-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all'
 # shellcheck disable=SC2086 # The flags are separate words.
+# A sanitizer abort must not pass for a status that a test expects, such as 1.
+export ASAN_OPTIONS=abort_on_error=0:exitcode=99
+export UBSAN_OPTIONS=abort_on_error=0:exitcode=99
+export LSAN_OPTIONS=exitcode=99
 run_tests "$@" $sanitize
 
 # A sanitizer that reports nothing would pass any test. Each authored fault must fail.
@@ -101,8 +105,11 @@ run_tests "$@" $sanitize
 "$compiler" "$@" $sanitize tests/canary.c -o "$scratch/canary"
 expect_report() {
     # The subshell keeps the shell's abort notice in the log.
-    if ("$scratch/canary" "$1"; exit "$?") >"$scratch/canary.log" 2>&1; then
-        printf '%s\n' "Sanitizer canary $1 did not fail" >&2
+    status=0
+    ("$scratch/canary" "$1"; exit "$?") >"$scratch/canary.log" 2>&1 || status=$?
+    if [ "$status" -ne 99 ]; then
+        cat "$scratch/canary.log" >&2
+        printf '%s\n' "Sanitizer canary $1 exited $status, expected 99" >&2
         exit 1
     fi
     if ! grep -q "$2" "$scratch/canary.log"; then

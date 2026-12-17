@@ -164,15 +164,17 @@ static bool branch_taken(const cl_cpu *cpu, uint32_t condition)
 static bool begin_instruction(cl_machine *m)
 {
     cl_cpu *cpu = &m->cpu;
-    uint32_t instruction;
+    uint32_t instruction = 0;
     uint32_t operand = 0;
-    if (!read_bus(m, cpu->pc, 2, &instruction) ||
-        ((instruction >> 10) >= 0x28u && !read_bus(m, cpu->pc + 2, 2, &operand))) {
+    const bool fetched = read_bus(m, cpu->pc, 2, &instruction) &&
+        ((instruction >> 10) < 0x28u || read_bus(m, cpu->pc + 2, 2, &operand));
+    /* A failed fetch leaves zero for what it could not read. */
+    cpu->instruction = (uint16_t)instruction;
+    cpu->operand = (uint16_t)operand;
+    if (!fetched) {
         m->stop = CL_RUN_UNMAPPED_BUS;
         return false;
     }
-    cpu->instruction = (uint16_t)instruction;
-    cpu->operand = (uint16_t)operand;
     const uint32_t op = instruction >> 10;
     if ((instruction >> 13) == 4)
         cpu->cycles_left = branch_taken(cpu, (instruction >> 9) & 15u) ? 3u : 1u;

@@ -117,6 +117,21 @@ static bool check_row(const row *r)
            memcmp(regs, want, sizeof(want)) == 0;
 }
 
+/* A failed fetch must not report the previous instruction's words. */
+static bool check_fetch_stop(void)
+{
+    static uint8_t rom[CL_ROM_MIN];
+    static cl_machine machine;
+    rom[CL_ROM_MIN - 16] = 10u;           /* JMP [r10] */
+    rom[CL_ROM_MIN - 15] = 0x06u << 2;
+    if (cl_load(&machine, rom, sizeof(rom)) != CL_CART_OK)
+        return false;
+    machine.cpu.regs[10] = UINT32_C(0x06000000);
+    return cl_run(&machine, 16) == CL_RUN_UNMAPPED_BUS &&
+           machine.cpu.pc == UINT32_C(0x06000000) &&
+           machine.cpu.instruction == 0 && machine.cpu.operand == 0;
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -139,6 +154,10 @@ int main(void)
     wrong_clocks.clocks += 1u;
     if (check_row(&wrong_result) || check_row(&wrong_clocks)) {
         fputs("CPU row checker accepted a wrong expectation\n", stderr);
+        return 1;
+    }
+    if (!check_fetch_stop()) {
+        fputs("Failed fetch kept stale instruction words\n", stderr);
         return 1;
     }
     puts("V810 SHL, SAR, MUL and LDSR rows passed and rejected the wrong-expectation controls");
