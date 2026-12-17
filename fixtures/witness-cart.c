@@ -458,6 +458,8 @@ static void pad_program(emitter *e, cl_witness_variant variant)
     wait_bits(e, INTPND, FRAME_START, true);
     read_pad(e);
     for (unsigned d = 0; d < directions; ++d) {
+        if (variant == CL_WITNESS_DEAD_UP && d == 0)
+            continue;
         long_op(e, ANDI, PAD_HIGH, TEMP, bits[d]);
         const size_t released = e->at;
         emit(e, 0);
@@ -467,7 +469,7 @@ static void pad_program(emitter *e, cl_witness_variant variant)
         cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d + 1u), CL_WITNESS_MOVING_Y);
         patch_branch(e, released, e->at, BE);
     }
-    if (variant != CL_WITNESS_POSITIVE)
+    if (variant != CL_WITNESS_POSITIVE && variant != CL_WITNESS_DEAD_UP)
         pad_fault(e, variant);
     /* The loop is longer than a conditional branch reaches. */
     const size_t back = e->at;
@@ -593,7 +595,7 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
     case CL_WITNESS_PAD:
         supported |= variant == CL_WITNESS_BLANK || variant == CL_WITNESS_UNIFORM ||
                      variant == CL_WITNESS_DRIFT || variant == CL_WITNESS_HELD_STOP ||
-                     variant == CL_WITNESS_HELD_RESTLESS;
+                     variant == CL_WITNESS_HELD_RESTLESS || variant == CL_WITNESS_DEAD_UP;
         break;
     default: supported = false; break;
     }

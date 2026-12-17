@@ -234,6 +234,9 @@ static bool parse_line(const char *line, expectation *e, unsigned *seen)
         if (!region_fields(&at, &e->removed[direction]) ||
             !region_fields(&at, &e->added[direction]))
             return false;
+        /* A direction that changes nothing would let a dead one pass. */
+        if (e->removed[direction].count == 0 && e->added[direction].count == 0)
+            return false;
     }
     return *at == '\0';
 }

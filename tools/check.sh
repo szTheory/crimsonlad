@@ -138,6 +138,11 @@ check_picture_failures() {
     require_presses_passed
     expect_failing_variant held-restless 'up did not settle'
     require_presses_passed
+    # A cartridge that ignores Up fails the authored expectation, and an
+    # expectation that states no change for Up is refused.
+    expect_failing_variant dead-up 'up change does not match'
+    sed 's/^up .*/up 0 0 0 0 0 0 0 0 0 0/' "$scratch/pad.expect" >"$scratch/dead.expect"
+    expect_picture 1 'Bad expectation' "$scratch/dead-up.vb" "$scratch/dead.expect"
     printf '%s\n' 'Picture checker failure controls passed'
     check_picture_refusals
 }
