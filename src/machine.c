@@ -88,6 +88,59 @@ static uint32_t logic(cl_cpu *cpu, uint32_t result)
     return result;
 }
 
+/* The count is below 32. */
+static uint32_t shift_left(cl_cpu *cpu, uint32_t value, uint32_t count)
+{
+    const bool carry = count != 0 && ((value >> (32u - count)) & 1u) != 0;
+    const uint32_t result = value << count;
+    set_flags(cpu, result, false, carry);
+    return result;
+}
+
+static uint32_t shift_right_arithmetic(cl_cpu *cpu, uint32_t value, uint32_t count)
+{
+    const bool carry = count != 0 && ((value >> (count - 1u)) & 1u) != 0;
+    uint32_t result = value >> count;
+    if (count != 0 && (value & SIGN_BIT) != 0)
+        result |= ~(UINT32_MAX >> count);
+    set_flags(cpu, result, false, carry);
+    return result;
+}
+
+/* Signed 32 by 32 multiply. r30 takes the high word; the caller writes the
+   low word to reg2 afterwards, so reg2 = r30 ends with the low word. */
+static uint32_t multiply(cl_cpu *cpu, uint32_t a, uint32_t b)
+{
+    const int64_t x = (int64_t)a - ((a & SIGN_BIT) != 0 ? INT64_C(0x100000000) : 0);
+    const int64_t y = (int64_t)b - ((b & SIGN_BIT) != 0 ? INT64_C(0x100000000) : 0);
+    const uint64_t product = (uint64_t)(x * y);
+    const uint32_t result = (uint32_t)product;
+    const uint64_t extended =
+        result | ((result & SIGN_BIT) != 0 ? UINT64_C(0xffffffff00000000) : 0);
+    const bool carry = (cpu->psw & FLAG_CY) != 0;
+    set_flags(cpu, result, product != extended, carry);
+    cpu->regs[30] = (uint32_t)(product >> 32);
+    return result;
+}
+
+static bool load_system_register(cl_cpu *cpu, uint32_t id, uint32_t value)
+{
+    switch (id) {
+    case 5:
+        /* PSW. The address-trap bit is stored as documented although no trap
+           is modelled. Enabled interrupts are only recorded here; pending
+           interrupts are not delivered. */
+        cpu->psw = value & UINT32_C(0x000ff3ff);
+        return true;
+    case 24:
+        /* CHCW. No cache is modelled, so clear and enable keep no state.
+           Dump and restore would move data and are refused. */
+        return (value & 0x30u) == 0;
+    default:
+        return false;
+    }
+}
+
 static bool branch_taken(const cl_cpu *cpu, uint32_t condition)
 {
     const bool overflow = (cpu->psw & FLAG_OV) != 0;
@@ -125,6 +178,11 @@ static bool begin_instruction(cl_machine *m)
         cpu->cycles_left = branch_taken(cpu, (instruction >> 9) & 15u) ? 3u : 1u;
     else if (op == 0x06u || op == 0x2au || op == 0x2bu)
         cpu->cycles_left = 3;
+    else if (op == 0x08u)
+        cpu->cycles_left = 13;
+    else if (op == 0x1cu)
+        /* LDSR timing rests on the Sacred Tech Scroll alone. */
+        cpu->cycles_left = 8;
     else if (op >= 0x30u && op <= 0x37u && (op & 3u) != 2u)
         cpu->cycles_left = (op & 3u) == 3u ? 4u : 3u;
     else
@@ -160,26 +218,31 @@ static void retire_instruction(cl_machine *m)
     case 0x01: result = add(cpu, b, a); break;
     case 0x02: result = subtract(cpu, b, a); break;
     case 0x03: (void)subtract(cpu, b, a); break;
+    case 0x04: result = shift_left(cpu, b, a & 31u); break;
     case 0x06: next = a & ~UINT32_C(1); break;
     case 0x0c: result = logic(cpu, b | a); break;
     case 0x0d: result = logic(cpu, b & a); break;
+    case 0x08: result = multiply(cpu, a, b); break;
     case 0x0e: result = logic(cpu, b ^ a); break;
     case 0x10: result = extend_sign(r1, 16); break;
     case 0x11: result = add(cpu, b, extend_sign(r1, 16)); break;
     case 0x13: (void)subtract(cpu, b, extend_sign(r1, 16)); break;
-    case 0x14: {
-        const bool carry = r1 != 0 && ((b >> (32u - r1)) & 1u) != 0;
-        result = b << r1;
-        set_flags(cpu, result, false, carry);
-        break;
-    }
+    case 0x14: result = shift_left(cpu, b, r1); break;
     case 0x15: {
         const bool carry = r1 != 0 && ((b >> (r1 - 1u)) & 1u) != 0;
         result = b >> r1;
         set_flags(cpu, result, false, carry);
         break;
     }
+    case 0x17: result = shift_right_arithmetic(cpu, b, r1); break;
     case 0x1a: cpu->halted = true; break;
+    case 0x1c:
+        if (!load_system_register(cpu, r1, b)) {
+            m->stop = CL_RUN_UNSUPPORTED_OPCODE;
+            return;
+        }
+        write_register = false;
+        break;
     case 0x28: result = a + extend_sign(operand, 0x8000u); break;
     case 0x29: result = add(cpu, a, extend_sign(operand, 0x8000u)); break;
     case 0x2a:
