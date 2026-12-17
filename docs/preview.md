@@ -1,4 +1,4 @@
-# CrimsonLad 0.1.0 preview
+# CrimsonLad 0.2.0 preview
 
 This Linux x86-64 preview runs the included original Virtual Boy diagnostic in
 RetroArch. The diagnostic presents the left eye in red. The static rectangle
@@ -28,13 +28,28 @@ From left to right the cells are left pad up, down, left and right, then
 right pad up, down, left and right, then A, B, L, R, Select and Start.
 Use RetroArch's configured quit controls to leave the preview.
 
+## Picture and sound
+
+The core runs at 50 frames per second. It presents the left eye in red on a
+flat screen and plays one sound channel.
+
+The core option **Average displayed buffers** is on by default. It averages
+the two displayed buffers, and only for programs that enable drawing, so
+moving content can show as two dim positions. Turning it off shows each
+buffer as displayed. Programs without drawing enabled, including the bundled
+diagnostic, look the same either way.
+
 ## Verification scope
 
 The installed Linux smoke launches the release archive's core and cartridge
 in RetroArch on a virtual X11 display. It checks that the locator renders
 and that a simulated key changes and restores the expected control cell.
 A separate consumer of the installed module checks the video/input/PCM
-callbacks and two independent pad mappings. The included build information
+callbacks and two independent pad mappings. The same consumer runs authored
+witness cartridges against the installed module, covering display status,
+the interrupt stop, double and single buffer drawing, and storage and
+instructions. Those cartridges are not part of the package. PCM is checked by
+that consumer and not by the RetroArch run. The included build information
 identifies the source revision and compiler.
 
 This preview qualifies the bundled diagnostic. Commercial game
