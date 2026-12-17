@@ -8,7 +8,12 @@
 int main(int argc, char **argv)
 {
     static const struct { const char *name; cl_witness_variant variant; } variants[] = {
-        {"positive", CL_WITNESS_POSITIVE}
+        {"positive", CL_WITNESS_POSITIVE},
+        {"blank", CL_WITNESS_BLANK},
+        {"uniform", CL_WITNESS_UNIFORM},
+        {"drift", CL_WITNESS_DRIFT},
+        {"held-stop", CL_WITNESS_HELD_STOP},
+        {"held-restless", CL_WITNESS_HELD_RESTLESS}
     };
     if (argc != 3) {
         fputs("usage: make-pad-witness VARIANT OUTPUT\n", stderr);

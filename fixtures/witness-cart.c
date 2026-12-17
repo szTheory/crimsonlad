@@ -20,7 +20,7 @@ enum {
     ADDRESS = 14, VALUE = 15, READ = 16, OTHER = 17,
     MUL_HIGH = 30,  /* MUL leaves the high word here. */
     /* Pad program. */
-    PAD = 18, PAD_HIGH = 19
+    PAD = 18, PAD_HIGH = 19, PASSES = 20, BLINK = 21
 };
 
 /* VIP registers, relative to 0x0005f800. */
@@ -36,6 +36,7 @@ enum {
 #define WORLD_31 0x0003dbe0u /* Attributes of the first world drawn. */
 #define DRAWN_FRAMES 4u
 #define MAX_EXITS 32u
+#define FRAMEBUFFER_WORDS 6144u
 
 typedef struct {
     uint8_t *bytes;
@@ -357,14 +358,90 @@ static void read_pad(emitter *e)
     long_op(e, LOAD_BYTE, PAD, PAD_HIGH, 0x14);
 }
 
+/* Light every pixel of left framebuffer 0, then halt. */
+static void uniform_program(emitter *e)
+{
+    constant(e, ADDRESS, 0);
+    constant(e, VALUE, 0xffffffffu);
+    constant(e, COUNT, FRAMEBUFFER_WORDS);
+    const size_t loop = e->at;
+    long_op(e, STORE_WORD, ADDRESS, VALUE, 0);
+    long_op(e, MOVEA, ADDRESS, ADDRESS, 4);
+    short_op(e, ADD_SHORT, MINUS_ONE, COUNT);
+    branch(e, loop, BNE);
+    short_op(e, HALT, 0, 0);
+}
+
+/* What a variant does by itself, once in each pass of the pad loop. PASSES
+ * counts all passes for drift, and consecutive held passes for the two held
+ * variants. PAD_HIGH still holds the pad's high byte. */
+static void pad_fault(emitter *e, cl_witness_variant variant)
+{
+    if (variant == CL_WITNESS_DRIFT) {
+        short_op(e, ADD_SHORT, 1, PASSES);
+    } else {
+        long_op(e, ANDI, PAD_HIGH, TEMP, 0x0f);
+        const size_t released = e->at;
+        emit(e, 0);
+        short_op(e, ADD_SHORT, 1, PASSES);
+        const size_t counted = e->at;
+        emit(e, 0);
+        patch_branch(e, released, e->at, BE);
+        short_op(e, MOV, 0, PASSES);
+        patch_branch(e, counted, e->at, BR);
+    }
+
+    long_op(e, MOVEA, 0, TEMP, CL_WITNESS_PAD_DELAY);
+    short_op(e, CMP, TEMP, PASSES);
+    const size_t early = e->at;
+    emit(e, 0);
+    if (variant == CL_WITNESS_DRIFT) {
+        /* The same move that holding Up makes. */
+        long_op(e, MOVEA, 0, INK, 0);
+        cell(e, LEFT0, CL_WITNESS_MOVING_X(0), CL_WITNESS_MOVING_Y);
+        long_op(e, MOVEA, 0, INK, 0xffff);
+        cell(e, LEFT0, CL_WITNESS_MOVING_X(1), CL_WITNESS_MOVING_Y);
+    } else if (variant == CL_WITNESS_HELD_STOP) {
+        store_byte(e, PAD, 0x20, 0x01); /* TCR */
+    } else {
+        long_op(e, MOVEA, 0, BLINK, 1);
+    }
+    patch_branch(e, early, e->at, BNE);
+
+    if (variant != CL_WITNESS_HELD_RESTLESS)
+        return;
+    /* Once BLINK is set it counts on, and its low bit lights the cell. */
+    long_op(e, ANDI, BLINK, TEMP, 0xffff);
+    const size_t quiet = e->at;
+    emit(e, 0);
+    short_op(e, ADD_SHORT, 1, BLINK);
+    long_op(e, MOVEA, 0, INK, 0);
+    long_op(e, ANDI, BLINK, TEMP, 1);
+    const size_t dark = e->at;
+    emit(e, 0);
+    long_op(e, MOVEA, 0, INK, 0xffff);
+    patch_branch(e, dark, e->at, BE);
+    cell(e, LEFT0, CL_WITNESS_SINGLE_X, CL_WITNESS_SINGLE_Y);
+    long_op(e, MOVEA, 0, INK, 0xffff);
+    patch_branch(e, quiet, e->at, BE);
+}
+
 /* Nothing is drawing: the cells go straight into framebuffer 0, which stays on
  * display. The picture stays black until the third frame start. */
-static void pad_program(emitter *e)
+static void pad_program(emitter *e, cl_witness_variant variant)
 {
     /* Up, Down, Left and Right in the pad's high byte. */
     static const unsigned bits[] = {0x08, 0x04, 0x02, 0x01};
     const unsigned directions = sizeof(bits) / sizeof(bits[0]);
     register_write(e, DPCTRL, 0x0202);
+    if (variant == CL_WITNESS_BLANK) {
+        short_op(e, HALT, 0, 0);
+        return;
+    }
+    if (variant == CL_WITNESS_UNIFORM) {
+        uniform_program(e);
+        return;
+    }
     for (unsigned frame = 0; frame < 3; ++frame) {
         register_write(e, INTCLR, FRAME_START);
         wait_bits(e, INTPND, FRAME_START, true);
@@ -374,6 +451,8 @@ static void pad_program(emitter *e)
         cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d), CL_WITNESS_MOVING_Y);
 
     constant(e, PAD, 0x02000000u);
+    short_op(e, MOV, 0, PASSES);
+    short_op(e, MOV, 0, BLINK);
     const size_t loop = e->at;
     register_write(e, INTCLR, FRAME_START);
     wait_bits(e, INTPND, FRAME_START, true);
@@ -388,6 +467,8 @@ static void pad_program(emitter *e)
         cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d + 1u), CL_WITNESS_MOVING_Y);
         patch_branch(e, released, e->at, BE);
     }
+    if (variant != CL_WITNESS_POSITIVE)
+        pad_fault(e, variant);
     /* The loop is longer than a conditional branch reaches. */
     const size_t back = e->at;
     emit(e, 0);
@@ -509,7 +590,11 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
         supported |= variant == CL_WITNESS_WRONG_EXPECTATION ||
                      variant == CL_WITNESS_TIMER_ENABLE;
         break;
-    case CL_WITNESS_PAD: break;
+    case CL_WITNESS_PAD:
+        supported |= variant == CL_WITNESS_BLANK || variant == CL_WITNESS_UNIFORM ||
+                     variant == CL_WITNESS_DRIFT || variant == CL_WITNESS_HELD_STOP ||
+                     variant == CL_WITNESS_HELD_RESTLESS;
+        break;
     default: supported = false; break;
     }
     if (!supported)
@@ -523,7 +608,7 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
     case CL_WITNESS_BUFFERS: buffers_program(&e, variant); break;
     case CL_WITNESS_SINGLE: single_program(&e, variant); break;
     case CL_WITNESS_ROUTE: route_program(&e, variant); break;
-    case CL_WITNESS_PAD: pad_program(&e); break;
+    case CL_WITNESS_PAD: pad_program(&e, variant); break;
     }
     write_jump(rom, CODE_END, 0); /* The reset vector enters at offset 0. */
     return e.valid;

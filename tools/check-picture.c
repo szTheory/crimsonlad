@@ -259,7 +259,7 @@ static bool read_expectation(const char *path, expectation *e)
         fputs("Could not read the expectation\n", stderr);
         return false;
     }
-    char line[LINE_SIZE];
+    char line[LINE_SIZE] = {0};
     unsigned seen = 0;
     bool valid = true;
     int found = 0;

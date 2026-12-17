@@ -29,6 +29,9 @@
  * 2 * direction, after three frame starts, and moves a direction's cell to the
  * next slot while that direction is held. */
 
+/* The pad variants that act by themselves do so after this many frame starts. */
+#define CL_WITNESS_PAD_DELAY 30u
+
 /* Iterations of one guest wait before it gives up and shows the results. */
 #define CL_WITNESS_WAIT_BOUND 100000u
 
@@ -51,7 +54,13 @@ typedef enum {
     CL_WITNESS_DRAWING_OFF,     /* Status and single: XPEN is never set. */
     CL_WITNESS_DRAWABLE_WORLD,  /* Buffers: world 31 would show. */
     CL_WITNESS_WRONG_EXPECTATION, /* Route: the MUL low word is expected wrong. */
-    CL_WITNESS_TIMER_ENABLE       /* Route: the timer is enabled, which stops. */
+    CL_WITNESS_TIMER_ENABLE,      /* Route: the timer is enabled, which stops. */
+    /* Pad variants that a picture check must refuse. */
+    CL_WITNESS_BLANK,         /* The display is on and nothing is drawn. */
+    CL_WITNESS_UNIFORM,       /* All of left framebuffer 0 is lit. */
+    CL_WITNESS_DRIFT,         /* The Up cell moves once without input. */
+    CL_WITNESS_HELD_STOP,     /* A long hold enables the timer, which stops. */
+    CL_WITNESS_HELD_RESTLESS  /* After a long hold one more cell keeps blinking. */
 } cl_witness_variant;
 
 /* Emit an original raw V810 cartridge with a reset vector. Returns false for

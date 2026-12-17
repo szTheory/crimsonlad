@@ -112,6 +112,33 @@ check_picture() {
         "$scratch/pad.expect" >"$scratch/swapped.expect"
     expect_picture 2 'up change does not match' "$scratch/pad.vb" "$scratch/swapped.expect"
     printf '%s\n' 'Picture checker controls passed'
+    check_picture_failures
+}
+
+# Each way a picture can fail has its own authored cartridge and message.
+expect_failing_variant() {
+    "$scratch/make-pad-witness" "$1" "$scratch/$1.vb"
+    expect_picture 2 "$2" "$scratch/$1.vb" "$scratch/pad.expect"
+}
+# The held variants must get past every press and fail in a hold.
+require_presses_passed() {
+    if ! grep -q '^right press:' "$scratch/picture.log"; then
+        cat "$scratch/picture.log" >&2
+        printf '%s\n' 'Picture checker failed before the holds' >&2
+        exit 1
+    fi
+}
+check_picture_failures() {
+    expect_failing_variant blank 'blank picture'
+    expect_failing_variant uniform 'blank picture'
+    sed 's/^budget 10$/budget 2/' "$scratch/pad.expect" >"$scratch/short.expect"
+    expect_picture 2 'blank picture' "$scratch/pad.vb" "$scratch/short.expect"
+    expect_failing_variant drift 'picture changed without input'
+    expect_failing_variant held-stop 'guest stopped'
+    require_presses_passed
+    expect_failing_variant held-restless 'up did not settle'
+    require_presses_passed
+    printf '%s\n' 'Picture checker failure controls passed'
 }
 
 # Build and run every test with the given compiler flags.
@@ -172,7 +199,7 @@ expect_report overflow 'signed integer overflow'
 printf '%s\n' 'Sanitizer canaries failed as required'
 
 for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c \
-    fixtures/witness-cart.c tools/replay.c; do
+    fixtures/witness-cart.c tools/replay.c tools/check-picture.c; do
     case $analyzer in
         clang) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
                    "$source" -o "$scratch/analysis.plist" ;;
