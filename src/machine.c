@@ -319,22 +319,24 @@ cl_run_result cl_run(cl_machine *m, uint32_t cycles)
     if (m->rom == NULL)
         return CL_RUN_NO_CARTRIDGE;
     while (cycles != 0 && m->stop == CL_RUN_BUDGET) {
-        if (m->cpu.cycles_left == 0) {
-            if (m->cpu.halted) {
-                cl_devices_advance(&m->devices, cycles);
-                m->clock += cycles;
-                break;
-            }
-            if (!begin_instruction(m))
-                break;
-        }
-        const unsigned count = cycles < m->cpu.cycles_left ? cycles : m->cpu.cycles_left;
-        m->cpu.cycles_left -= count;
+        if (m->cpu.cycles_left == 0 && !m->cpu.halted && !begin_instruction(m))
+            break;
+        /* No step passes a display event, halted or not, so split and whole
+           runs observe the same state. */
+        const bool executing = m->cpu.cycles_left != 0;
+        uint32_t count = cl_devices_until_event(&m->devices);
+        if (count > cycles)
+            count = cycles;
+        if (executing && count > m->cpu.cycles_left)
+            count = m->cpu.cycles_left;
         cycles -= count;
         cl_devices_advance(&m->devices, count);
         m->clock += count;
-        if (m->cpu.cycles_left == 0)
-            retire_instruction(m);
+        if (executing) {
+            m->cpu.cycles_left -= count;
+            if (m->cpu.cycles_left == 0)
+                retire_instruction(m);
+        }
     }
     return m->stop;
 }

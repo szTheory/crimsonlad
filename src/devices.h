@@ -89,6 +89,8 @@ typedef struct {
     bool link_pending; /* An external-clock transfer that never completes. */
 } cl_devices;
 
+/* Clocks to the next display window end or frame boundary; at least 1. */
+uint32_t cl_devices_until_event(const cl_devices *devices);
 void cl_devices_advance(cl_devices *devices, uint32_t clocks);
 bool cl_devices_read(const cl_devices *devices, uint32_t address, unsigned width,
                      uint32_t *value);

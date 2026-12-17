@@ -39,6 +39,8 @@ enum {
     VIP_SCAN_READY = 0x0040,
     VIP_FRAME_CLOCK = 0x0080,
     VIP_EYE_BUSY_SHIFT = 2, /* L0BSY, then R0BSY, for framebuffer 0. */
+    VIP_LEFT_END = 0x0002,  /* LFBEND */
+    VIP_RIGHT_END = 0x0004, /* RFBEND */
     LINK_CONTROL = 0x02000000,
     LINK_AUXILIARY = 0x02000004,
     LINK_SEND = 0x02000008,
@@ -446,13 +448,37 @@ bool cl_devices_write(cl_devices *d, uint32_t address, unsigned width, uint32_t 
     return hardware_write(d, address, (uint8_t)value);
 }
 
+uint32_t cl_devices_until_event(const cl_devices *d)
+{
+    const uint32_t at = d->vip.frame_clock;
+    if (at < VIP_LEFT_BUSY_END)
+        return VIP_LEFT_BUSY_END - at;
+    if (at < VIP_RIGHT_BUSY_END)
+        return VIP_RIGHT_BUSY_END - at;
+    return CL_FRAME_CLOCKS - at;
+}
+
+/* Status is computed when read. Only pending bits and publication happen at
+   an event, so the caller must not advance past one in a single step. */
+static void vip_event(cl_vip *vip)
+{
+    if (vip->frame_clock == CL_FRAME_CLOCKS) {
+        vip->frame_clock = 0;
+        vip_frame(vip);
+    } else if (vip->display_latched && vip->frame_clock == VIP_LEFT_BUSY_END) {
+        vip->pending |= VIP_LEFT_END;
+    } else if (vip->display_latched && vip->frame_clock == VIP_RIGHT_BUSY_END) {
+        vip->pending |= VIP_RIGHT_END;
+    }
+}
+
 void cl_devices_advance(cl_devices *d, uint32_t clocks)
 {
     while (clocks != 0) {
         uint32_t next = (CL_CLOCK_HZ - d->vsu.sample_phase + CL_AUDIO_RATE - 1u) / CL_AUDIO_RATE;
-        const uint32_t until_frame = CL_FRAME_CLOCKS - d->vip.frame_clock;
-        if (next > until_frame)
-            next = until_frame;
+        const uint32_t until_event = cl_devices_until_event(d);
+        if (next > until_event)
+            next = until_event;
         if (d->pad.remaining != 0 && next > d->pad.remaining)
             next = d->pad.remaining;
         if (next > clocks)
@@ -460,10 +486,7 @@ void cl_devices_advance(cl_devices *d, uint32_t clocks)
         clocks -= next;
 
         d->vip.frame_clock += next;
-        if (d->vip.frame_clock == CL_FRAME_CLOCKS) {
-            d->vip.frame_clock = 0;
-            vip_frame(&d->vip);
-        }
+        vip_event(&d->vip);
         if (d->pad.remaining != 0) {
             d->pad.remaining -= next;
             if (d->pad.remaining == 0)
