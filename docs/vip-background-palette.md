@@ -8,7 +8,7 @@ compare explicitly initialized values with mask `0x00fc`. This slice
 covers idle halfword I/O. Other widths, physical power-on values and
 palette application during drawing are outside its scope.
 [Nintendo Revision C §12.1](https://cdn3.guidessimo.com/view/1144/1144575-virtual_boy.pdf#page=90) ·
-[Sacred Tech Scroll](https://files.virtual-boy.com/download/978651/stsvb.html#palettes)
+[Sacred Tech Scroll](https://files.virtual-boy.com/download/978651/stsvb.html#vip_palettes)
 
 Run `tools/check.sh` for the [original guest
 witness](../tests/devices.c). It starts at the normal reset vector and

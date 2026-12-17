@@ -5,7 +5,7 @@ The shared VIP supports aligned halfword reads and writes at
 character pixel codes 1, 2 and 3. Test explicitly written values with mask
 `0x00fc` because the remaining bits are undefined on hardware.
 [Nintendo Development Manual, Revision C §12.2](https://cdn3.guidessimo.com/view/1144/1144575-virtual_boy.pdf#page=90) ·
-[Virtual Boy Sacred Tech Scroll](https://files.virtual-boy.com/download/978651/stsvb.html#palettes)
+[Virtual Boy Sacred Tech Scroll](https://files.virtual-boy.com/download/978651/stsvb.html#vip_palettes)
 
 Run `tools/check.sh` for the [original reset guest](../tests/devices.c).
 It writes distinct GPLT0 and GPLT1 values, checks both, then clears GPLT1

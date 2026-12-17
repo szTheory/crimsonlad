@@ -50,7 +50,9 @@ Follow the [pinned replay procedure](vip-store.md#replay-the-pinned-demo)
 with clean v0.10 revision `b9e62a93076020473b8fc81e862835c0479cab5c` as
 the baseline. Use the same cartridge, normal reset, 4,000,000 guest-clock
 budget and five-second watchdog for each run. The corrected core is
-revision `8d47b68ac90851bb5b058a4aac139dfde2af1af8`.
+revision `8d47b68ac90851bb5b058a4aac139dfde2af1af8`. That procedure
+builds the checked-out `src`, so check out each revision before building
+it. Later VIP changes move the stop.
 
 | Core | First unmapped halfword store | PC | Instruction | Guest clocks |
 | --- | --- | --- | --- | ---: |
@@ -128,6 +130,7 @@ output.
   [anomalously](https://files.virtual-boy.com/download/978651/stsvb.html#vip_io_registers).
 - The drawing-busy window after XPRST is not modeled.
 - No power-on values or drawing effects are established.
-- The demo writes one value to every palette and zero to BKCOL and SPT,
-  which reset state also holds. The replay shows retirement and progress
-  only. Register independence rests on the authored guest.
+- The demo writes the same value to every palette, so its replay cannot
+  detect aliasing. It writes zero to BKCOL and SPT, which reset state
+  already holds. The replay shows retirement and progress only. Register
+  independence rests on the authored guest.

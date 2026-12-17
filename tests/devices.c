@@ -617,6 +617,23 @@ static bool expect_boot_failure(cl_machine *m, const uint8_t wrong[static VIP_WI
     return true;
 }
 
+/* The model reads undefined bits as zero, so each write mask is exact. */
+static void check_boot_register_masks(cl_devices *d)
+{
+    static const struct { uint32_t address, mask; } registers[] = {
+        {0x5f848, 0x03ff}, {0x5f84a, 0x03ff}, {0x5f84c, 0x03ff}, {0x5f84e, 0x03ff},
+        {0x5f860, 0x00fc}, {0x5f862, 0x00fc}, {0x5f864, 0x00fc}, {0x5f866, 0x00fc},
+        {0x5f868, 0x00fc}, {0x5f86a, 0x00fc}, {0x5f86c, 0x00fc}, {0x5f86e, 0x00fc},
+        {0x5f870, 0x0003}
+    };
+    for (size_t i = 0; i < sizeof(registers) / sizeof(registers[0]); ++i) {
+        uint32_t value;
+        assert(cl_devices_write(d, registers[i].address, 2, UINT32_MAX));
+        assert(cl_devices_read(d, registers[i].address, 2, &value));
+        assert(value == registers[i].mask);
+    }
+}
+
 static bool check_boot_registers(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
     if (!run_vip_cartridge(m, boot_registers_cartridge, "boot register"))
@@ -704,6 +721,7 @@ int main(void)
     check_rest(&m);
     if (!check_gplt0(&m) || !check_gplt1(&m) || !check_boot_registers(&m, rom))
         return 1;
+    check_boot_register_masks(&m.devices);
     puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register witnesses passed");
     return 0;
 }
