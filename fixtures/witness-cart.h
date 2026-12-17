@@ -21,20 +21,28 @@
 #define CL_WITNESS_MOVING_Y 64u
 #define CL_WITNESS_MOVING_SLOTS 8u
 
+/* The single-buffer program redraws one cell in framebuffer 0 only. */
+#define CL_WITNESS_SINGLE_X CL_WITNESS_MOVING_X(0)
+#define CL_WITNESS_SINGLE_Y 112u
+
 /* Iterations of one guest wait before it gives up and shows the results. */
 #define CL_WITNESS_WAIT_BOUND 100000u
 
 typedef enum {
-    CL_WITNESS_STATUS,   /* Cells: scanner ready, frame clock, left then right. */
+    CL_WITNESS_STATUS,   /* Cells: scanner ready, frame clock, left then right,
+                          * drawing in each game frame, buffers alternating. */
     CL_WITNESS_INTERRUPT, /* Cells: running, survived two frame starts. */
-    CL_WITNESS_BUFFERS    /* One moving cell, drawn into the hidden buffer. */
+    CL_WITNESS_BUFFERS,   /* One moving cell, drawn into the hidden buffer. */
+    CL_WITNESS_SINGLE     /* One still cell, drawn into framebuffer 0 only. */
 } cl_witness_kind;
 
 typedef enum {
     CL_WITNESS_POSITIVE,
     CL_WITNESS_DISPLAY_OFF,     /* Status: sync enabled, display disabled. */
     CL_WITNESS_INTERRUPTS_OPEN, /* Interrupt: PSW leaves interrupts unmasked. */
-    CL_WITNESS_EARLY_WRITE      /* Buffers: write before drawing is idle. */
+    CL_WITNESS_EARLY_WRITE,     /* Buffers: write before drawing is idle. */
+    CL_WITNESS_DRAWING_OFF,     /* Status and single: XPEN is never set. */
+    CL_WITNESS_DRAWABLE_WORLD   /* Buffers: world 31 would show. */
 } cl_witness_variant;
 
 /* Emit an original raw V810 cartridge with a reset vector. Returns false for

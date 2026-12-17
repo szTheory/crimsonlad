@@ -26,6 +26,14 @@ static uint32_t witness_image[384u * 224u];
 static unsigned stop_messages;
 static char last_stop[128];
 
+#define AVERAGE_KEY "crimsonlad_frame_average"
+
+/* What the frontend answers when the core reads its option. */
+static bool option_supported;
+static const char *option_value;
+static bool option_updated;
+static unsigned option_registrations;
+
 /* Count the core's guest stop messages and keep the last one. */
 static void host_log(enum retro_log_level level, const char *format, ...)
 {
@@ -47,6 +55,27 @@ static bool host_environment(unsigned command, void *data)
         return *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
     if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
         ((struct retro_log_callback *)data)->log = host_log;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_VARIABLES) {
+        const struct retro_variable *variables = data;
+        assert(strcmp(variables[0].key, AVERAGE_KEY) == 0);
+        assert(strcmp(variables[0].value, "Average displayed buffers; enabled|disabled") == 0);
+        assert(variables[1].key == NULL && variables[1].value == NULL);
+        ++option_registrations;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_GET_VARIABLE) {
+        struct retro_variable *variable = data;
+        assert(strcmp(variable->key, AVERAGE_KEY) == 0);
+        if (!option_supported)
+            return false;
+        variable->value = option_value;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE) {
+        *(bool *)data = option_updated;
+        option_updated = false;
         return true;
     }
     return command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS;
@@ -189,16 +218,30 @@ static void run_witness(cl_witness_kind kind, cl_witness_variant variant,
     retro_unload_game();
 }
 
+static void set_option(const char *value)
+{
+    option_supported = true;
+    option_value = value;
+}
+
 static void check_status_witness(void)
 {
     uint32_t cells[CL_WITNESS_CELLS];
     run_witness(CL_WITNESS_STATUS, CL_WITNESS_POSITIVE, 40, cells);
-    assert(cells[0] == 0xff2020 && cells[1] == 0xff2020 && cells[2] == 0xff2020);
+    for (unsigned i = 0; i < 5; ++i)
+        assert(cells[i] == 0xff2020);
     assert(stop_messages == 0);
     /* A display that never reports busy: the bounded wait shows a fail cell. */
     run_witness(CL_WITNESS_STATUS, CL_WITNESS_DISPLAY_OFF, 40, cells);
-    assert(cells[0] == 0xff2020 && cells[1] == 0xff2020 && cells[2] == 0x580000);
+    assert(cells[0] == 0xff2020 && cells[1] == 0xff2020);
+    for (unsigned i = 2; i < 5; ++i)
+        assert(cells[i] == 0x580000);
     assert(stop_messages == 0);
+    /* Without XPEN there is no drawing to wait for. */
+    run_witness(CL_WITNESS_STATUS, CL_WITNESS_DRAWING_OFF, 40, cells);
+    for (unsigned i = 0; i < 3; ++i)
+        assert(cells[i] == 0xff2020);
+    assert(cells[3] == 0x580000 && cells[4] == 0x580000 && stop_messages == 0);
     puts("Libretro status witness passed");
 }
 
@@ -241,6 +284,130 @@ static void check_double_buffer(void)
     puts("Libretro double-buffer witness passed");
 }
 
+/* One full-intensity cell, its average with black, or nothing. */
+typedef enum { SEEN_FULL, SEEN_HALF, SEEN_BLACK } single_frame;
+
+static void expect_single(single_frame expected)
+{
+    const picture seen = run_cells(CL_WITNESS_SINGLE_Y);
+    if (expected == SEEN_BLACK) {
+        assert(seen.lit == 0);
+        return;
+    }
+    assert(seen.lit == 64 && seen.slots == 1u);
+    assert(seen.color == (expected == SEEN_FULL ? 0xff2020u : 0x7f1010u));
+}
+
+/* Framebuffer 0 is shown in every other frame: averaged, a constant half. */
+static void check_single_averaged(void)
+{
+    load_witness(CL_WITNESS_SINGLE, CL_WITNESS_POSITIVE);
+    expect_single(SEEN_FULL);
+    for (unsigned i = 0; i < 12; ++i)
+        expect_single(SEEN_HALF);
+    assert(stop_messages == 0);
+    retro_unload_game();
+}
+
+static void check_single_raw(void)
+{
+    load_witness(CL_WITNESS_SINGLE, CL_WITNESS_POSITIVE);
+    for (unsigned i = 0; i < 12; ++i)
+        expect_single(i % 2u == 0 ? SEEN_FULL : SEEN_BLACK);
+    assert(stop_messages == 0);
+    retro_unload_game();
+}
+
+/* An update switches mid-session; a reset or load forgets the earlier buffer,
+ * and a rejected load does not. */
+static void check_single_session(void)
+{
+    set_option("enabled");
+    load_witness(CL_WITNESS_SINGLE, CL_WITNESS_POSITIVE);
+    expect_single(SEEN_FULL);
+    expect_single(SEEN_HALF);
+    set_option("disabled");
+    option_updated = true;
+    expect_single(SEEN_FULL);
+    expect_single(SEEN_BLACK);
+    set_option("enabled");
+    option_updated = true;
+    expect_single(SEEN_HALF);
+
+    static const uint8_t short_cart[16];
+    const struct retro_game_info rejected = { .data = short_cart, .size = sizeof(short_cart) };
+    assert(!retro_load_game(&rejected));
+    expect_single(SEEN_HALF);
+    retro_reset();
+    expect_single(SEEN_FULL);
+    expect_single(SEEN_HALF);
+    load_witness(CL_WITNESS_SINGLE, CL_WITNESS_POSITIVE);
+    expect_single(SEEN_FULL);
+    retro_unload_game();
+}
+
+/* Without XPEN the option changes nothing. */
+static void check_single_drawing_off(const char *value)
+{
+    set_option(value);
+    load_witness(CL_WITNESS_SINGLE, CL_WITNESS_DRAWING_OFF);
+    for (unsigned i = 0; i < 6; ++i)
+        expect_single(SEEN_FULL);
+    assert(stop_messages == 0);
+    retro_unload_game();
+}
+
+/* Averaged, the moving cell shows at its two latest positions. */
+static void check_double_buffer_averaged(void)
+{
+    load_witness(CL_WITNESS_BUFFERS, CL_WITNESS_POSITIVE);
+    for (unsigned i = 0; i < 4; ++i)
+        retro_run();
+    unsigned previous = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        const picture seen = run_cells(CL_WITNESS_MOVING_Y);
+        assert(seen.lit == 128 && seen.color == 0x7f1010);
+        /* Two neighbouring slots, one step on from the last frame. */
+        unsigned adjacent = 0;
+        for (unsigned slot = 0; slot < CL_WITNESS_MOVING_SLOTS; ++slot)
+            adjacent |= seen.slots == ((1u << slot) | next_slots(1u << slot));
+        assert(adjacent);
+        assert(i == 0 || seen.slots == next_slots(previous));
+        previous = seen.slots;
+    }
+    assert(stop_messages == 0);
+    retro_unload_game();
+}
+
+static void check_drawable_world(void)
+{
+    load_witness(CL_WITNESS_BUFFERS, CL_WITNESS_DRAWABLE_WORLD);
+    for (unsigned i = 0; i < 10; ++i)
+        assert(run_cells(CL_WITNESS_MOVING_Y).lit == 0);
+    assert(stop_messages == 1);
+    assert(strstr(last_stop, "unsupported world drawing at PC=") != NULL);
+    retro_unload_game();
+}
+
+static void check_presentation(void)
+{
+    /* A frontend that does not answer, or answers without a value. */
+    option_supported = false;
+    check_single_averaged();
+    set_option(NULL);
+    check_single_averaged();
+    set_option("enabled");
+    check_double_buffer_averaged();
+    set_option("disabled");
+    check_single_raw();
+    check_single_session();
+    check_single_drawing_off("enabled");
+    check_single_drawing_off("disabled");
+    set_option("enabled");
+    check_drawable_world();
+    puts("Libretro drawing and presentation witnesses passed");
+}
+
 int main(int argc, char **argv)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -263,6 +430,7 @@ int main(int argc, char **argv)
     retro_set_audio_sample_batch(host_audio);
     retro_set_input_poll(host_poll);
     retro_set_input_state(host_input);
+    assert(option_registrations == 1);
     retro_init();
 
     struct retro_system_info info;
@@ -316,7 +484,9 @@ int main(int argc, char **argv)
 
     check_status_witness();
     check_interrupt_witness();
+    set_option("disabled"); /* Raw output, so averaging cannot hide a swap fault. */
     check_double_buffer();
+    check_presentation();
     retro_deinit();
     return 0;
 }

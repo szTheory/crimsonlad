@@ -5,12 +5,13 @@
 #include <string.h>
 
 enum {
-    ADD = 0x01, ADD_SHORT = 0x11, SHL_IMMEDIATE = 0x14, HALT = 0x1a, LDSR = 0x1c,
+    MOV = 0x00, ADD = 0x01, CMP = 0x03, ADD_SHORT = 0x11, SHL_IMMEDIATE = 0x14, HALT = 0x1a, LDSR = 0x1c,
     MOVEA = 0x28, ORI = 0x2c, ANDI = 0x2d, MOVHI = 0x2f,
     LOAD_HALF = 0x31, STORE_HALF = 0x35,
     BE = 2, BR = 5, BNE = 10,
     VIP = 1, RESULT = 4, LEFT0 = 5, LEFT1 = 6, TEMP = 7, COUNT = 8, TEMP2 = 9, INK = 10,
     SLOT = 11, BASE = 12,
+    BUSY = 13, /* Status program: four values, BUSY to BUSY + 3. */
     MINUS_ONE = 31, /* The five-bit immediate of the short ADD. */
     PSW = 5         /* The LDSR system register number. */
 };
@@ -20,11 +21,13 @@ enum { INTPND = 0x00, INTENB = 0x02, INTCLR = 0x04, DPSTTS = 0x20, DPCTRL = 0x22
 enum {
     FCLK = 0x0080, SCANRDY = 0x0040,
     ANY_BUSY = 0x003c, LEFT_BUSY = 0x0014, RIGHT_BUSY = 0x0028,
-    FRAME_START = 0x0010,
+    GAME_START = 0x0008, FRAME_START = 0x0010,
     DRAW_BUSY = 0x000c, DRAW_BUSY_1 = 0x0008
 };
 
 #define CODE_END (CL_WITNESS_SIZE - 16u) /* The reset vector follows. */
+#define WORLD_31 0x0003dbe0u /* Attributes of the first world drawn. */
+#define DRAWN_FRAMES 4u
 #define MAX_EXITS 32u
 
 typedef struct {
@@ -186,6 +189,8 @@ static void finish(emitter *e, unsigned checks)
 static void status_program(emitter *e, cl_witness_variant variant)
 {
     register_write(e, DPCTRL, variant == CL_WITNESS_DISPLAY_OFF ? 0x0200 : 0x0202);
+    if (variant != CL_WITNESS_DRAWING_OFF)
+        register_write(e, XPCTRL, 0x0002); /* FRMCYC stays 0. */
 
     wait_bits(e, DPSTTS, SCANRDY, true);
     pass(e, 0);
@@ -207,7 +212,25 @@ static void status_program(emitter *e, cl_witness_variant variant)
     wait_bits(e, DPSTTS, ANY_BUSY, false);
     pass(e, 2);
 
-    finish(e, 3);
+    /* In each game frame drawing is busy, after GAMESTART, then idle. */
+    wait_bits(e, XPSTTS, DRAW_BUSY, false);
+    for (unsigned frame = 0; frame < DRAWN_FRAMES; ++frame) {
+        register_write(e, INTCLR, GAME_START | FRAME_START);
+        wait_bits(e, XPSTTS, DRAW_BUSY, true);
+        short_op(e, MOV, TEMP, BUSY + frame);
+        long_op(e, LOAD_HALF, VIP, TEMP, INTPND);
+        require_bits(e, GAME_START, true);
+        wait_bits(e, XPSTTS, DRAW_BUSY, false);
+    }
+    pass(e, 3);
+    /* Each drawing took the other buffer. */
+    for (unsigned frame = 1; frame < DRAWN_FRAMES; ++frame) {
+        short_op(e, CMP, BUSY + frame - 1u, BUSY + frame);
+        require(e, BNE);
+    }
+    pass(e, 4);
+
+    finish(e, 5);
 }
 
 /* A frame start is enabled as an interrupt source. With PSW ID set the guest
@@ -237,6 +260,11 @@ static void buffers_program(emitter *e, cl_witness_variant variant)
 {
     const unsigned slot_bytes = (CL_WITNESS_MOVING_X(1) - CL_WITNESS_MOVING_X(0)) * 64u;
     register_write(e, DPCTRL, 0x0202);
+    if (variant == CL_WITNESS_DRAWABLE_WORLD) {
+        constant(e, BASE, WORLD_31);
+        constant(e, TEMP, 0x8000); /* LON */
+        long_op(e, STORE_HALF, BASE, TEMP, 0);
+    }
     register_write(e, XPCTRL, 0x0002);
     long_op(e, MOVEA, 0, INK, 0xffff);
     constant(e, SLOT, 0);
@@ -258,14 +286,41 @@ static void buffers_program(emitter *e, cl_witness_variant variant)
     finish(e, 1); /* Only a wait that gives up comes here. */
 }
 
+/* Writes framebuffer 0 alone, again after each drawing, as a program that
+ * never follows the swap does. Without XPEN it draws once. */
+static void single_program(emitter *e, cl_witness_variant variant)
+{
+    register_write(e, DPCTRL, 0x0202);
+    if (variant != CL_WITNESS_DRAWING_OFF)
+        register_write(e, XPCTRL, 0x0002);
+    long_op(e, MOVEA, 0, INK, 0xffff);
+    cell(e, LEFT0, CL_WITNESS_SINGLE_X, CL_WITNESS_SINGLE_Y);
+    if (variant == CL_WITNESS_DRAWING_OFF) {
+        short_op(e, HALT, 0, 0);
+        return;
+    }
+    const size_t loop = e->at;
+    wait_bits(e, XPSTTS, DRAW_BUSY, true);
+    wait_bits(e, XPSTTS, DRAW_BUSY, false);
+    cell(e, LEFT0, CL_WITNESS_SINGLE_X, CL_WITNESS_SINGLE_Y);
+    branch(e, loop, BR);
+
+    finish(e, 1); /* Only a wait that gives up comes here. */
+}
+
 bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
                      cl_witness_variant variant)
 {
     bool supported = variant == CL_WITNESS_POSITIVE;
     switch (kind) {
-    case CL_WITNESS_STATUS: supported |= variant == CL_WITNESS_DISPLAY_OFF; break;
+    case CL_WITNESS_STATUS:
+        supported |= variant == CL_WITNESS_DISPLAY_OFF || variant == CL_WITNESS_DRAWING_OFF;
+        break;
     case CL_WITNESS_INTERRUPT: supported |= variant == CL_WITNESS_INTERRUPTS_OPEN; break;
-    case CL_WITNESS_BUFFERS: supported |= variant == CL_WITNESS_EARLY_WRITE; break;
+    case CL_WITNESS_BUFFERS:
+        supported |= variant == CL_WITNESS_EARLY_WRITE || variant == CL_WITNESS_DRAWABLE_WORLD;
+        break;
+    case CL_WITNESS_SINGLE: supported |= variant == CL_WITNESS_DRAWING_OFF; break;
     default: supported = false; break;
     }
     if (!supported)
@@ -277,6 +332,7 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
     case CL_WITNESS_STATUS: status_program(&e, variant); break;
     case CL_WITNESS_INTERRUPT: interrupt_program(&e, variant); break;
     case CL_WITNESS_BUFFERS: buffers_program(&e, variant); break;
+    case CL_WITNESS_SINGLE: single_program(&e, variant); break;
     }
     write_jump(rom, CODE_END, 0); /* The reset vector enters at offset 0. */
     return e.valid;
