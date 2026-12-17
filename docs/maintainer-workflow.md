@@ -13,3 +13,10 @@ ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
+
+Pull requests run the Linux jobs only, and `gate` is the check to require.
+macOS and Windows (`platforms.yml`) run weekly when `main` has changed, on
+manual dispatch and before a release. Dispatch them by hand after changing
+platform-specific code. Windows has no sanitizers, analyzer or per-test
+watchdog there; the job timeout bounds it. `release.yml` creates a draft
+prerelease only after all three platforms pass.

@@ -1,0 +1,80 @@
+name: Platforms
+
+# macOS and Windows do not run on every pull request. They run weekly when main
+# has changed, on manual dispatch, before a release (release.yml calls this) and
+# on pull requests that change the platform checks themselves. Do not make any
+# job here a required pull-request check.
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths:
+      - .github/workflows/platforms.yml
+      - .github/workflows/release.yml
+      - tools/check-windows.sh
+      - tests/compat/**
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  changed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # Any failure to find the last good revision runs the platforms.
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platforms.yml/runs?branch=main&event=schedule&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""') || last=
+            [ "$last" != "$GITHUB_SHA" ] || run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: tools/check.sh
+
+  windows:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: tools/check-windows.sh
+        shell: bash
+
+  platforms:
+    needs: [changed, macos, windows]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - env:
+          CHANGED: ${{ needs.changed.result }}
+          RUN: ${{ needs.changed.outputs.run }}
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          [ "$CHANGED" = success ]
+          [ "$RUN" = false ] || { [ "$MACOS" = success ] && [ "$WINDOWS" = success ]; }
