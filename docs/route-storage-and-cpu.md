@@ -32,6 +32,23 @@ is modelled. Reads of these registers are refused.
 Timer reload registers and the other registers of sound channels 2 to 6
 stay unmapped. Channels 2 to 6 produce no sound.
 
+### Why CCSR accepts any value
+
+CCSR (`0x02000004`) has CC-Int-Inh in bit 7, CC-Int-Lev in bit 4, CC-Sig in
+bit 3, CC-Smp (read only) in bit 2, CC-Wr in bit 1 and CC-Rd (read only) in
+bit 0. Its interrupt needs more than a write. The Scroll says it "occurs when
+a communication operation completes and the `CC-Int-Lev` and `CC-Smp` bits
+match", and that CC-Smp is "Automatically configured when communication
+operations via CCR complete". With no second unit, CC-Rd and CC-Smp behave as
+though the peer had the same CCSR, so a lone guest can choose the sampled
+level, but it still needs a completed operation.
+
+Without a peer, only an internal-clock operation completes, and the core
+refuses both ways to start one (see CCR above). An external-clock transfer
+waits forever. So no CCSR value can raise an interrupt here. Accepting an
+internal-clock start would end this argument: CCSR would then need a rule.
+This rests on the Scroll alone; no hardware comparison was made.
+
 ## CPU instructions
 
 | Instruction | Result and flags | Clocks |
