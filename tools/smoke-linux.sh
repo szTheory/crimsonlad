@@ -4,6 +4,12 @@ export LC_ALL=C
 [ "$#" -eq 1 ] || { echo 'usage: tools/smoke-linux.sh PATH_TO_ARCHIVE' >&2; exit 1; }
 archive=$(realpath "$1")
 cd "$(git rev-parse --show-toplevel)"
+stage_start=$(date +%s)
+stage_done() {
+    now=$(date +%s)
+    printf 'Stage %s: %ss\n' "$1" "$((now - stage_start))"
+    stage_start=$now
+}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/crimsonlad-install.XXXXXX")
 xvfb=
 frontend=
@@ -21,7 +27,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 stage="$scratch/installed"
-mkdir -p "$stage" "$scratch/home" "$scratch/runtime"
+user="$scratch/user"
+mkdir -p "$stage" "$scratch/runtime" "$user/config" "$user/data" "$user/cache" "$user/state" \
+    "$user/saves" "$user/states" "$user/system" "$user/screenshots"
+# The frontend must not read or write the caller's own directories.
+export HOME="$user" XDG_CONFIG_HOME="$user/config" XDG_DATA_HOME="$user/data" \
+    XDG_CACHE_HOME="$user/cache" XDG_STATE_HOME="$user/state"
 chmod 700 "$scratch/runtime"
 printf '%s\n' BUILD.txt FILES.sha256 LIBRETRO-LICENSE.txt LICENSE README.md \
     crimsonlad-diagnostic.vb crimsonlad_libretro.info crimsonlad_libretro.so > "$scratch/expected"
@@ -35,14 +46,17 @@ tar -xzf "$archive" -C "$stage"
 grep -Fx 'corename = "CrimsonLad"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'supported_extensions = "vb|vboy"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'Platform: Linux x86-64' "$stage/BUILD.txt"
+stage_done unpack
 
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Ifixtures -isystem third_party \
     fixtures/diagnostic.c fixtures/witness-cart.c tests/libretro.c "$stage/crimsonlad_libretro.so" \
     -o "$scratch/installed-probe"
+stage_done probe-build
 "$scratch/installed-probe" "$stage/crimsonlad-diagnostic.vb"
 glibc=$(objdump -T "$stage/crimsonlad_libretro.so" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
 [ -n "$glibc" ] || { echo 'No GLIBC symbol version found in the core' >&2; exit 1; }
 printf 'Highest GLIBC symbol version: %s\n' "$glibc"
+stage_done probe-run
 
 Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp 3>"$scratch/display" >"$scratch/xvfb.log" 2>&1 &
 xvfb=$!
@@ -54,7 +68,7 @@ done
 [ -s "$scratch/display" ] || { cat "$scratch/xvfb.log"; exit 1; }
 DISPLAY=":$(cat "$scratch/display")"
 export DISPLAY
-export XDG_CONFIG_HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime"
+export XDG_RUNTIME_DIR="$scratch/runtime"
 export SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software
 
 cat > "$scratch/retroarch.cfg" <<'CONFIG'
@@ -74,7 +88,14 @@ auto_overrides_enable = "false"
 auto_remaps_enable = "false"
 video_font_enable = "false"
 menu_show_start_screen = "false"
+savefiles_in_content_dir = "false"
+savestates_in_content_dir = "false"
+savestate_auto_save = "false"
+savestate_auto_load = "false"
 CONFIG
+printf '%s = "%s"\n' savefile_directory "$user/saves" savestate_directory "$user/states" \
+    system_directory "$user/system" screenshot_directory "$user/screenshots" \
+    >> "$scratch/retroarch.cfg"
 timeout -k 2 30 retroarch -L "$stage/crimsonlad_libretro.so" \
     --config "$scratch/retroarch.cfg" --verbose "$stage/crimsonlad-diagnostic.vb" \
     > "$scratch/frontend.log" 2>&1 &
@@ -91,6 +112,17 @@ if [ "$status" -ne 0 ]; then
     tail -60 "$scratch/frontend.log"
     echo "RetroArch did not exit cleanly: status $status" >&2
     exit "$status"
+fi
+stage_done frontend
+(cd "$stage" && find . -mindepth 1 | sed 's|^\./||' | sort) > "$scratch/after"
+cmp "$scratch/expected" "$scratch/after" ||
+    { echo 'The frontend changed the extracted package directory' >&2; exit 1; }
+(cd "$stage" && sha256sum --quiet -c FILES.sha256)
+if ! grep -Fq "Redirecting save file to \"$user/saves/" "$scratch/frontend.log" ||
+    ! grep -Fq "Redirecting save state to \"$user/states/" "$scratch/frontend.log"; then
+    grep -i 'redirecting' "$scratch/frontend.log" || true
+    echo 'The frontend save and state paths are not inside the scratch directory' >&2
+    exit 1
 fi
 printf 'Installed frontend: %s\n' "$(retroarch --version | sed -n '2p')"
 printf 'Installed test platform: %s\n' "$(uname -sm)"
