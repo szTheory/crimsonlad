@@ -13,7 +13,9 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "heap") == 0) {
         volatile size_t length = 4; /* Keeps the overrun unknown at compile time. */
         volatile uint8_t sink;
-        uint8_t *block = calloc(length, 1);
+        /* Reloading the pointer hides its object size, so ASan sees the read
+           before the UBSan object-size check can. */
+        uint8_t *volatile block = calloc(length, 1);
         if (block == NULL)
             return 0;
         sink = block[length];
