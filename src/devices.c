@@ -33,13 +33,24 @@ enum {
     VIP_FRAME_START = 0x0010,
     VIP_DISPLAY = 0x0002,
     VIP_SYNC = 0x0200,
+    LINK_CONTROL = 0x02000000,
+    LINK_AUXILIARY = 0x02000004,
+    LINK_SEND = 0x02000008,
+    LINK_START = 0x04,
+    LINK_EXTERNAL_CLOCK = 0x10,
+    TIMER_CONTROL = 0x02000020,
+    TIMER_ENABLE = 0x01,
     PAD_LOW = 0x02000010,
     PAD_HIGH = 0x02000014,
     PAD_CONTROL = 0x02000028,
     PAD_BUSY = 2,
     PAD_READ = 4,
     PAD_ABORT = 1,
-    VSU_BASE = 0x01000000
+    VSU_BASE = 0x01000000,
+    VSU_IDLE_BASE = 0x440, /* Channel 2 registers, relative to VSU_BASE. */
+    VSU_CHANNEL_STRIDE = 0x40,
+    VSU_IDLE_END = VSU_IDLE_BASE + CL_VSU_IDLE_CHANNELS * VSU_CHANNEL_STRIDE,
+    VSU_OUTPUT_ENABLE = 0x80
 };
 
 /* Framebuffer and character data take aligned byte, halfword and word access.
@@ -214,6 +225,25 @@ void cl_set_pad(cl_pad *pad, uint16_t buttons)
     pad->buttons = (uint16_t)(buttons & 0xfffcu);
 }
 
+/* Channels 2 to 6 only keep values that leave them silent. */
+static bool idle_channel_write(cl_vsu *vsu, uint32_t address, uint8_t value)
+{
+    const uint32_t channel = (address - VSU_IDLE_BASE) / VSU_CHANNEL_STRIDE;
+    switch ((address - VSU_IDLE_BASE) % VSU_CHANNEL_STRIDE) {
+    case 0x0: /* SxINT */
+        if ((value & VSU_OUTPUT_ENABLE) != 0)
+            return false;
+        vsu->channel_int[channel] = value;
+        return true;
+    case 0x4: /* SxLRV */
+        if (value != 0)
+            return false;
+        vsu->channel_lrv[channel] = value;
+        return true;
+    default: return false;
+    }
+}
+
 static bool vsu_write(cl_vsu *vsu, uint32_t address, uint8_t value)
 {
     if (address < 0x280u && address % 4u == 0) {
@@ -221,6 +251,8 @@ static bool vsu_write(cl_vsu *vsu, uint32_t address, uint8_t value)
             vsu->wave[address / 128u][(address / 4u) % 32u] = (uint8_t)(value & 63u);
         return true;
     }
+    if (address >= VSU_IDLE_BASE && address < VSU_IDLE_END)
+        return idle_channel_write(vsu, address, value);
     switch (address) {
     case 0x400:
         vsu->enabled = (value & 0x80u) != 0;
@@ -326,6 +358,31 @@ bool cl_devices_read(const cl_devices *d, uint32_t address, unsigned width,
     }
 }
 
+/* Link, timer and pad byte registers. No link peer or running timer exists. */
+static bool hardware_write(cl_devices *d, uint32_t address, uint8_t value)
+{
+    switch (address) {
+    case LINK_CONTROL:
+        /* A transfer cannot be canceled, and selecting the internal clock while
+           one is pending would carry it out. With the external clock and no
+           peer it never completes. */
+        if (((value & LINK_START) != 0 || d->link_pending) &&
+            (value & LINK_EXTERNAL_CLOCK) == 0)
+            return false;
+        if ((value & LINK_START) != 0)
+            d->link_pending = true;
+        return true;
+    case LINK_AUXILIARY: case LINK_SEND:
+        return true; /* Only a completed transfer would use these. */
+    case TIMER_CONTROL:
+        return (value & TIMER_ENABLE) == 0;
+    case PAD_CONTROL:
+        pad_write(&d->pad, value);
+        return true;
+    default: return false;
+    }
+}
+
 bool cl_devices_write(cl_devices *d, uint32_t address, unsigned width, uint32_t value)
 {
     if (address < VSU_BASE)
@@ -334,10 +391,7 @@ bool cl_devices_write(cl_devices *d, uint32_t address, unsigned width, uint32_t 
         return false;
     if (address < VSU_BASE + 0x600u)
         return vsu_write(&d->vsu, address - VSU_BASE, (uint8_t)value);
-    if (address != PAD_CONTROL)
-        return false;
-    pad_write(&d->pad, (uint8_t)value);
-    return true;
+    return hardware_write(d, address, (uint8_t)value);
 }
 
 void cl_devices_advance(cl_devices *d, uint32_t clocks)
