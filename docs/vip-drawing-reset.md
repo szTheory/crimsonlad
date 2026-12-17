@@ -2,18 +2,18 @@
 
 An aligned halfword `0x0001` write to XPCTRL at `0x0005f842` clears
 TIMEERR, XPEND and SBHIT in both INTENB and INTPND. The other interrupt
-bits retain their values. A zero write leaves the existing idle state
-alone. The shared core accepts these two command values and keeps the
-register write-only.
+bits retain their values. The shared core accepts any halfword and keeps
+the register write-only. Without the reset bit, the write sets or clears
+drawing enable (XPEN) from bit 1.
 
 Nintendo describes the write on scan page 106, lists the three cleared
 bits in the reset table on page 114, and repeats them in the reset
 status table on page 130. The surrounding prose names TIMEERR and XPEND.
 The register tables and the Sacred Tech Scroll also identify SBHIT.
-Page 106 describes a short busy interval after the strobe. The current
-implementation covers the interrupt effects in the idle drawing model.
-XPSTTS, transient busy timing, drawing enable and rendering require
-separate verification.
+Page 106 describes a short busy interval after the strobe, which is not
+modelled. Drawing enable and drawing status are recorded in
+[display-timing.md](display-timing.md). Rendering requires separate
+verification.
 [Nintendo Virtual Boy Development Manual, Revision C](https://cdn3.guidessimo.com/view/1144/1144575-virtual_boy.pdf) ·
 [Sacred Tech Scroll](https://files.virtual-boy.com/download/978651/stsvb.html#vip)
 

@@ -9,6 +9,10 @@ The gate needs clang or GCC and refuses other compilers. It runs the tests a
 second time under AddressSanitizer and UndefinedBehaviorSanitizer, with a
 canary control that must fail with a report.
 
+The gate runs the authored witness cartridges from `fixtures/witness-cart.c`
+through the libretro adapter built from source. `tools/smoke-linux.sh` runs
+the same cartridges again against the installed core.
+
 To probe a locally held cartridge, build `tools/replay.c` with
 `src/machine.c` and `src/devices.c`. It takes a ROM path and a guest clock
 budget, has a 60-second host watchdog and prints no path. It exits 0 when

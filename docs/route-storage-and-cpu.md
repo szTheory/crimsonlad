@@ -68,8 +68,9 @@ including two deliberately wrong expectations that the checker must reject.
 - The `LDSR` clock count rests on the Sacred Tech Scroll alone.
 - The PSW address-trap bit is stored as documented. No address trap is
   modelled.
-- PSW can enable interrupts, but no interrupt is delivered. Display and
-  drawing status timing are not modelled.
+- PSW can enable interrupts, but no interrupt is delivered. An enabled,
+  unmasked pending one stops the guest. Display and drawing status timing is
+  recorded in [display-timing.md](display-timing.md).
 - Refused register values report the existing unmapped bus stop.
 - The evidence is authored guests and tests of the shared source. No
   installed package, frontend or hardware was observed.
