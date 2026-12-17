@@ -28,6 +28,11 @@ enum {
     VIP_FRAMEBUFFER_BYTES = 0x8000, /* FB0 to FB1, for each eye. */
     VIP_RIGHT_BASE = 0x10000,
     VIP_DRAWN_COLUMN_BYTES = CL_HEIGHT / 4, /* Of the 64 in a column. */
+    VIP_CLEAR_LATE_BYTES = 2, /* Rows 0 to 7 of a column. */
+    VIP_WORLDS = 32,
+    VIP_WORLD_LEFT_ON = 0x8000,  /* LON */
+    VIP_WORLD_RIGHT_ON = 0x4000, /* RON */
+    VIP_WORLD_LAST = 0x0040,     /* END */
     VIP_DRAW_INTERRUPTS = 0xe000, /* TIMEERR, XPEND and SBHIT. */
     VIP_OBJECT_GROUPS = 0x5f848,
     VIP_BG_PALETTES = 0x5f860,
@@ -232,7 +237,10 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
         /* Guests write status bits back, so no value is refused. The object
            compare bits have no effect. */
         if ((value & VIP_DRAW_RESET) != 0) {
+            /* Chosen: the reset wins over XPEN in the same write. An aborted
+               drawing neither clears nor raises XPEND. */
             vip->draw_enabled = false;
+            vip->drawing = false;
             vip->enable &= (uint16_t)~VIP_DRAW_INTERRUPTS;
             vip->pending &= (uint16_t)~VIP_DRAW_INTERRUPTS;
         } else {
@@ -247,8 +255,24 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
     }
 }
 
+/* Worlds are read from 31 down to the first END. No world is rendered, so one
+   that would show is a fault; a dummy world draws nothing. */
+static bool drawable_world(const cl_vip *vip)
+{
+    for (unsigned world = VIP_WORLDS; world-- != 0;) {
+        const uint16_t attributes = vip->world_words[world * (CL_VIP_WORLD_WORDS / VIP_WORLDS)];
+        if ((attributes & VIP_WORLD_LAST) != 0)
+            return false;
+        if ((attributes & (VIP_WORLD_LEFT_ON | VIP_WORLD_RIGHT_ON)) != 0)
+            return true;
+    }
+    return false;
+}
+
 static void draw_start(cl_vip *vip)
 {
+    if (drawable_world(vip))
+        vip->world_fault = true;
     vip->target = vip->shown ^ 1u;
     vip->drawing = true;
 }
@@ -256,12 +280,19 @@ static void draw_start(cl_vip *vip)
 /* Only the clear is drawn: every column of both eyes, rows 0 to 223. */
 static void draw_end(cl_vip *vip)
 {
-    const uint8_t fill = (uint8_t)((vip->background_color[0] & VIP_BACKGROUND_FIELDS) * 0x55u);
+    /* Sourced, Sacred Tech Scroll only: a changed BKCOL reaches the first
+       eight rows one drawing late. */
+    const uint8_t color = (uint8_t)(vip->background_color[0] & VIP_BACKGROUND_FIELDS);
+    const uint8_t late = (uint8_t)(vip->clear_color * 0x55u);
+    const uint8_t fill = (uint8_t)(color * 0x55u);
     uint8_t *left = vip->vram + vip->target * (size_t)VIP_FRAMEBUFFER_BYTES;
-    for (size_t x = 0; x < CL_WIDTH; ++x) {
-        memset(left + x * 64u, fill, VIP_DRAWN_COLUMN_BYTES);
-        memset(left + VIP_RIGHT_BASE + x * 64u, fill, VIP_DRAWN_COLUMN_BYTES);
+    for (size_t x = 0; x < 2u * CL_WIDTH; ++x) {
+        uint8_t *column = left + (x < CL_WIDTH ? 0 : VIP_RIGHT_BASE) + x % CL_WIDTH * 64u;
+        memset(column, late, VIP_CLEAR_LATE_BYTES);
+        memset(column + VIP_CLEAR_LATE_BYTES, fill,
+               VIP_DRAWN_COLUMN_BYTES - VIP_CLEAR_LATE_BYTES);
     }
+    vip->clear_color = color;
     vip->drawing = false;
     vip->drawn = true;
     vip->pending |= VIP_DRAW_END_PENDING;

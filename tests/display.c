@@ -13,6 +13,27 @@
 #define VIP_STATUS UINT32_C(0x5f820)
 #define VIP_CONTROL UINT32_C(0x5f822)
 #define VIP_REPEAT UINT32_C(0x5f82e)
+#define VIP_DRAW_STATUS UINT32_C(0x5f840)
+#define VIP_DRAW_CONTROL UINT32_C(0x5f842)
+#define VIP_BACKGROUND UINT32_C(0x5f870)
+#define VIP_WORLD UINT32_C(0x3d800)
+
+/* Status bits of XPSTTS and drawing bits of INTPND. */
+#define XPEN 0x0002u
+#define F0BSY 0x0004u
+#define F1BSY 0x0008u
+#define OVERTIME 0x0010u
+#define GAMESTART 0x0008u
+#define SBHIT 0x2000u
+#define XPEND 0x4000u
+#define TIMEERR 0x8000u
+
+/* Framebuffer offsets in VRAM. */
+#define LEFT_FB0 0x00000u
+#define LEFT_FB1 0x08000u
+#define RIGHT_FB0 0x10000u
+#define RIGHT_FB1 0x18000u
+#define FRAMEBUFFER_SIZE 0x6000u
 
 #define ROM_SIZE 1024u
 #define SAMPLE_CLOCKS 1000u
@@ -454,6 +475,237 @@ static void check_interrupt_stop(cl_machine *whole, cl_machine *split)
     assert(whole->clock > CL_FRAME_CLOCKS && whole->clock < CL_FRAME_CLOCKS + 100u);
 }
 
+typedef struct {
+    unsigned cycles;     /* Busy, then idle again. */
+    unsigned starts;     /* GAMESTART seen. */
+    unsigned ends;       /* XPEND seen. */
+    uint16_t order[16];  /* The busy bit of each cycle. */
+} drawing_log;
+
+/* Sample XPSTTS and INTPND, clearing what was pending after each sample. */
+static drawing_log watch_drawing(cl_devices *d, uint32_t clocks)
+{
+    drawing_log log = {0};
+    uint16_t busy = 0;
+    for (uint32_t at = 0; at < clocks; at += SAMPLE_CLOCKS) {
+        const uint16_t status = read_register(d, VIP_DRAW_STATUS);
+        const uint16_t pending = read_register(d, VIP_PENDING);
+        write_register(d, VIP_CLEAR, 0xffff);
+        assert((status & OVERTIME) == 0 && (pending & (TIMEERR | SBHIT)) == 0);
+        const uint16_t now = status & (F0BSY | F1BSY);
+        log.starts += (pending & GAMESTART) != 0;
+        log.ends += (pending & XPEND) != 0;
+        if (busy == 0 && now != 0) {
+            assert(log.cycles < 16 && (pending & GAMESTART) != 0);
+            log.order[log.cycles] = now;
+        }
+        log.cycles += busy != 0 && now == 0;
+        busy = now;
+        cl_devices_advance(d, SAMPLE_CLOCKS);
+    }
+    return log;
+}
+
+static void check_drawing_cycles(cl_devices *d, unsigned repeat)
+{
+    memset(d, 0, sizeof(*d));
+    write_register(d, VIP_REPEAT, (uint16_t)repeat);
+    write_register(d, VIP_DRAW_CONTROL, XPEN);
+    /* Past the sixth drawing, before a seventh can start. */
+    const drawing_log log =
+        watch_drawing(d, 6u * (repeat + 1u) * CL_FRAME_CLOCKS + 100000u);
+    assert(log.cycles == 6 && log.starts == 6 && log.ends == 6);
+    for (unsigned i = 0; i < 6; ++i)
+        assert(log.order[i] == (i % 2u == 0 ? F1BSY : F0BSY));
+}
+
+/* Without XPEN: no drawing, no swap, no clear, and framebuffer 0 is shown. */
+static void check_drawing_off(cl_devices *d)
+{
+    memset(d, 0, sizeof(*d));
+    write_register(d, VIP_CONTROL, 0x0202);
+    memset(d->vip.vram + LEFT_FB0, 0x1b, FRAMEBUFFER_SIZE);
+    memset(d->vip.vram + RIGHT_FB0, 0x2c, FRAMEBUFFER_SIZE);
+    memset(d->vip.vram + LEFT_FB1, 0xff, FRAMEBUFFER_SIZE);
+    memset(d->vip.vram + RIGHT_FB1, 0xff, FRAMEBUFFER_SIZE);
+    const drawing_log log = watch_drawing(d, 4u * CL_FRAME_CLOCKS);
+    assert(log.cycles == 0 && log.ends == 0 && log.starts == 3);
+    for (size_t i = 0; i < CL_PACKED_EYE; ++i)
+        assert(d->vip.eye[CL_EYE_LEFT][i] == 0x1b && d->vip.eye[CL_EYE_RIGHT][i] == 0x2c);
+    assert(d->vip.vram[LEFT_FB0] == 0x1b && d->vip.vram[LEFT_FB1] == 0xff);
+}
+
+/* Enable drawing and stop 1,000 clocks into the first one, on framebuffer 1. */
+static void start_drawing(cl_devices *d)
+{
+    memset(d, 0, sizeof(*d));
+    write_register(d, VIP_CONTROL, 0x0202);
+    write_register(d, VIP_DRAW_CONTROL, XPEN);
+    memset(d->vip.vram, 0xff, sizeof(d->vip.vram));
+    cl_devices_advance(d, CL_FRAME_CLOCKS + 1000u);
+    assert(read_register(d, VIP_DRAW_STATUS) == (XPEN | F1BSY));
+    write_register(d, VIP_CLEAR, 0xffff);
+}
+
+static void check_disable(cl_devices *d)
+{
+    start_drawing(d);
+    write_register(d, VIP_DRAW_CONTROL, 0);
+    assert(read_register(d, VIP_DRAW_STATUS) == F1BSY);
+    cl_devices_advance(d, CL_FRAME_CLOCKS - 1000u);
+    assert((read_register(d, VIP_PENDING) & XPEND) != 0);
+    assert(d->vip.vram[LEFT_FB1] == 0 && d->vip.eye[CL_EYE_LEFT][0] == 0);
+    /* The finished picture is shown once, at the next game frame. */
+    d->vip.vram[LEFT_FB0] = 0x55;
+    d->vip.vram[LEFT_FB1] = 0xaa;
+    write_register(d, VIP_CLEAR, 0xffff);
+    for (unsigned frame = 0; frame < 3; ++frame) {
+        cl_devices_advance(d, CL_FRAME_CLOCKS);
+        assert(read_register(d, VIP_DRAW_STATUS) == 0);
+        assert(d->vip.eye[CL_EYE_LEFT][0] == 0xaa);
+    }
+    assert((read_register(d, VIP_PENDING) & XPEND) == 0);
+    assert(d->vip.vram[LEFT_FB0] == 0x55 && d->vip.vram[LEFT_FB1] == 0xaa);
+}
+
+static void check_abort(cl_devices *d)
+{
+    start_drawing(d);
+    write_register(d, VIP_DRAW_CONTROL, 0x0001);
+    assert(read_register(d, VIP_DRAW_STATUS) == 0);
+    cl_devices_advance(d, 2u * CL_FRAME_CLOCKS);
+    assert((read_register(d, VIP_PENDING) & XPEND) == 0);
+    for (size_t i = 0; i < FRAMEBUFFER_SIZE; ++i)
+        assert(d->vip.vram[LEFT_FB1 + i] == 0xff && d->vip.vram[RIGHT_FB1 + i] == 0xff);
+
+    /* The reset strobe wins over XPEN in the same write. */
+    start_drawing(d);
+    write_register(d, VIP_DRAW_CONTROL, 0x0003);
+    assert(read_register(d, VIP_DRAW_STATUS) == 0);
+    cl_devices_advance(d, 2u * CL_FRAME_CLOCKS);
+    assert(read_register(d, VIP_DRAW_STATUS) == 0);
+
+    /* A picture finished before the reset is still shown. */
+    start_drawing(d);
+    cl_devices_advance(d, 100000);
+    write_register(d, VIP_DRAW_CONTROL, 0x0001);
+    d->vip.vram[LEFT_FB1] = 0xaa;
+    cl_devices_advance(d, CL_FRAME_CLOCKS);
+    assert(d->vip.eye[CL_EYE_LEFT][0] == 0xaa);
+
+    /* Status bits written back and compare bits are accepted. */
+    memset(d, 0, sizeof(*d));
+    write_register(d, VIP_DRAW_CONTROL, 0x001e);
+    assert(read_register(d, VIP_DRAW_STATUS) == XPEN);
+    write_register(d, VIP_DRAW_CONTROL, 0xffff);
+    assert(read_register(d, VIP_DRAW_STATUS) == 0);
+    uint32_t value = 0;
+    assert(!cl_devices_read(d, VIP_DRAW_CONTROL, 2, &value));
+    assert(!cl_devices_write(d, VIP_DRAW_STATUS, 2, XPEN));
+}
+
+/* Rows 0 to 223 of the drawn buffer take the fill; nothing else changes. */
+static void check_clear_range(cl_devices *d)
+{
+    start_drawing(d);
+    cl_devices_advance(d, 100000);
+    for (size_t i = 0; i < sizeof(d->vip.vram); ++i) {
+        const bool drawn = (i >= LEFT_FB1 && i < LEFT_FB1 + FRAMEBUFFER_SIZE) ||
+                           (i >= RIGHT_FB1 && i < RIGHT_FB1 + FRAMEBUFFER_SIZE);
+        assert(d->vip.vram[i] == (drawn && i % 64u < 56u ? 0 : 0xff));
+    }
+}
+
+/* The first eight rows of a clear use the background color of the one before. */
+static void check_clear_color(cl_devices *d)
+{
+    memset(d, 0, sizeof(*d));
+    write_register(d, VIP_DRAW_CONTROL, XPEN);
+    write_register(d, VIP_BACKGROUND, 2);
+    cl_devices_advance(d, CL_FRAME_CLOCKS + 100000u);
+    for (size_t x = 0; x < CL_WIDTH; ++x)
+        for (size_t row = 0; row < 56; ++row) {
+            const uint8_t expected = row < 2 ? 0 : 0xaa;
+            assert(d->vip.vram[LEFT_FB1 + x * 64u + row] == expected);
+            assert(d->vip.vram[RIGHT_FB1 + x * 64u + row] == expected);
+        }
+    cl_devices_advance(d, CL_FRAME_CLOCKS);
+    for (size_t x = 0; x < CL_WIDTH; ++x)
+        for (size_t row = 0; row < 56; ++row) {
+            assert(d->vip.vram[LEFT_FB0 + x * 64u + row] == 0xaa);
+            assert(d->vip.vram[RIGHT_FB0 + x * 64u + row] == 0xaa);
+        }
+}
+
+typedef struct {
+    unsigned world;
+    uint16_t attributes;
+} world_entry;
+
+/* Load a halting or spinning guest, then set up drawing and two worlds. */
+static void load_worlds(cl_machine *m, const program *p, uint16_t control,
+                        const world_entry entries[static 2])
+{
+    load(m, p);
+    write_register(&m->devices, VIP_BACKGROUND, 1);
+    write_register(&m->devices, VIP_DRAW_CONTROL, control);
+    for (size_t i = 0; i < 2; ++i)
+        write_register(&m->devices, VIP_WORLD + 32u * entries[i].world,
+                       entries[i].attributes);
+}
+
+static void check_world_stop(cl_machine *whole, cl_machine *split)
+{
+    static const struct {
+        uint16_t control;
+        world_entry entries[2];
+        cl_run_result result;
+    } rows[] = {
+        {XPEN, {{31, 0x8000}, {0, 0}}, CL_RUN_UNSUPPORTED_DRAWING},       /* LON */
+        {XPEN, {{31, 0x4000}, {0, 0}}, CL_RUN_UNSUPPORTED_DRAWING},       /* RON */
+        {XPEN, {{31, 0x0040}, {30, 0xc000}}, CL_RUN_BUDGET},              /* END first */
+        {XPEN, {{31, 0xc040}, {30, 0xc000}}, CL_RUN_BUDGET},              /* END is drawable */
+        {XPEN, {{30, 0xc000}, {29, 0x0040}}, CL_RUN_UNSUPPORTED_DRAWING}, /* Above END */
+        {XPEN, {{0, 0x8000}, {31, 0}}, CL_RUN_UNSUPPORTED_DRAWING},       /* Last scanned */
+        {XPEN, {{31, 0}, {0, 0}}, CL_RUN_BUDGET},                         /* All dummy */
+        {0, {{31, 0xc000}, {0, 0}}, CL_RUN_BUDGET}                        /* No XPEN */
+    };
+    program halting;
+    begin(&halting);
+    short_op(&halting, HALT, 0, 0);
+    finish(&halting);
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        const bool stops = rows[i].result != CL_RUN_BUDGET;
+        load_worlds(whole, &halting, rows[i].control, rows[i].entries);
+        load_worlds(split, &halting, rows[i].control, rows[i].entries);
+        const uint32_t clocks = CL_FRAME_CLOCKS + 100000u;
+        assert(cl_run(whole, clocks) == rows[i].result);
+        assert(run_split(split, clocks) == rows[i].result);
+        assert(whole->clock == (stops ? CL_FRAME_CLOCKS : clocks));
+        assert(split->clock == whole->clock);
+        /* A drawing that was not stopped filled the buffer with BKCOL. */
+        if (!stops && rows[i].control == XPEN)
+            assert(whole->devices.vip.vram[LEFT_FB1 + 2u] == 0x55);
+    }
+
+    /* The instruction in flight at the drawing start is not retired. */
+    program spinning;
+    begin(&spinning);
+    const size_t at = spinning.at;
+    branch(&spinning, BR, at);
+    finish(&spinning);
+    load_worlds(whole, &spinning, XPEN, rows[0].entries);
+    assert(cl_run(whole, 2u * CL_FRAME_CLOCKS) == CL_RUN_UNSUPPORTED_DRAWING);
+    assert(whole->clock == CL_FRAME_CLOCKS && whole->cpu.cycles_left != 0);
+    assert(whole->cpu.pc == guest_address(at));
+    assert(cl_run(whole, 1) == CL_RUN_UNSUPPORTED_DRAWING);
+    assert(whole->clock == CL_FRAME_CLOCKS);
+    assert(strcmp(cl_run_result_name(CL_RUN_UNSUPPORTED_DRAWING),
+                  "unsupported world drawing") == 0);
+    cl_reset(whole);
+    assert(cl_run(whole, 2u * CL_FRAME_CLOCKS) == CL_RUN_BUDGET);
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -473,5 +725,14 @@ int main(void)
     check_interrupt_rows(&first);
     check_interrupt_stop(&first, &second);
     puts("Interrupt stop checks passed");
+    check_drawing_cycles(&first.devices, 0);
+    check_drawing_cycles(&first.devices, 2);
+    check_drawing_off(&first.devices);
+    check_disable(&first.devices);
+    check_abort(&first.devices);
+    check_clear_range(&first.devices);
+    check_clear_color(&first.devices);
+    check_world_stop(&first, &second);
+    puts("Drawing swap, clear and world stop checks passed");
     return 0;
 }

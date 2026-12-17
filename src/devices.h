@@ -62,6 +62,8 @@ typedef struct {
     uint8_t target;       /* Framebuffer 0 or 1 being drawn. */
     uint8_t eye_buffer;   /* The framebuffer that eye[] was copied from. */
     bool eye_from_drawing; /* eye[] was published with display and XPEN on. */
+    uint8_t clear_color;   /* BKCOL of the previous drawing. */
+    bool world_fault;      /* A drawing started with a world that would show. */
 } cl_vip;
 
 typedef struct {

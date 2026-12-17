@@ -348,6 +348,12 @@ cl_run_result cl_run(cl_machine *m, uint32_t cycles)
         cycles -= count;
         cl_devices_advance(&m->devices, count);
         m->clock += count;
+        /* A drawing start found a world that would show. The instruction in
+           flight is not retired. */
+        if (m->devices.vip.world_fault) {
+            m->stop = CL_RUN_UNSUPPORTED_DRAWING;
+            break;
+        }
         if (executing) {
             m->cpu.cycles_left -= count;
             if (m->cpu.cycles_left == 0)
@@ -378,6 +384,7 @@ const char *cl_run_result_name(cl_run_result result)
     case CL_RUN_UNSUPPORTED_OPCODE: return "unsupported guest opcode";
     case CL_RUN_UNMAPPED_BUS: return "unmapped guest bus access";
     case CL_RUN_PENDING_INTERRUPT: return "undelivered guest interrupt";
+    case CL_RUN_UNSUPPORTED_DRAWING: return "unsupported world drawing";
     }
     return "unknown guest result";
 }
