@@ -21,6 +21,7 @@
 #define FRAME_LIMIT 10000u
 #define LINE_SIZE 128
 #define DIRECTIONS 4u
+#define PATTERN_FRAMES 60u
 
 /* A set of pixels: how many, and the bounds of them. All zero when empty. */
 typedef struct {
@@ -47,6 +48,7 @@ static uint32_t screen[PIXELS];
 static unsigned long delivered;
 static bool bad_frame;
 static char stop_line[256];
+static int held = -1; /* The joypad id held on port 0, or -1. */
 
 static void log_line(enum retro_log_level level, const char *format, ...)
 {
@@ -98,11 +100,8 @@ static void input_poll(void) {}
 
 static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-    (void)port;
-    (void)device;
-    (void)index;
-    (void)id;
-    return 0;
+    return port == 0 && device == RETRO_DEVICE_JOYPAD && index == 0 && held >= 0 &&
+           id == (unsigned)held;
 }
 
 /* Every frame must bring a picture: a stale one would look steady. */
@@ -297,6 +296,7 @@ static void load(const uint8_t *rom, size_t length)
 {
     const struct retro_game_info game = { .data = rom, .size = length };
     stop_line[0] = '\0';
+    held = -1;
     if (!retro_load_game(&game)) {
         fputs("Cartridge refused\n", stderr);
         exit(1);
@@ -359,12 +359,153 @@ static bool check_still_picture(const expectation *e, uint32_t reference[static 
     return true;
 }
 
+static bool same_picture(const uint32_t *a, const uint32_t *b)
+{
+    return memcmp(a, b, PIXELS * sizeof(*a)) == 0;
+}
+
+/* Run released frames. Return the last one that differs from the frame before
+ * it, counted from 1, or 0 if none does. */
+static uint32_t settle(uint32_t frames)
+{
+    static uint32_t previous[PIXELS];
+    uint32_t last = 0;
+    memcpy(previous, screen, sizeof(previous));
+    for (uint32_t frame = 1; frame <= frames; ++frame) {
+        run_frame();
+        if (!same_picture(previous, screen)) {
+            last = frame;
+            memcpy(previous, screen, sizeof(previous));
+        }
+    }
+    return last;
+}
+
+/* A change in the last half of the released frames has not settled. */
+static bool settled(uint32_t last_change, uint32_t frames)
+{
+    return last_change <= frames / 2u;
+}
+
+static bool check_no_input(const expectation *e, const uint32_t reference[static PIXELS])
+{
+    const uint32_t frames = e->hold + e->after_hold;
+    bool changed = false;
+    for (uint32_t frame = 1; frame <= frames; ++frame) {
+        run_frame();
+        changed |= !same_picture(reference, screen);
+    }
+    printf("no input: frames=%" PRIu32 "\n", frames);
+    if (guest_stopped())
+        return false;
+    return !changed || fail("picture changed without input");
+}
+
+static const unsigned joypad_ids[DIRECTIONS] = {
+    RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN,
+    RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT
+};
+
+static bool direction_fail(unsigned direction, const char *what)
+{
+    fprintf(stderr, "%s %s\n", keys[FIRST_DIRECTION_KEY + direction], what);
+    return false;
+}
+
+/* A short press from the reference picture. "removed" pixels are darker than in
+ * the reference and "added" ones brighter. */
+static bool check_press(const expectation *e, unsigned direction,
+                        const uint32_t reference[static PIXELS])
+{
+    for (uint32_t frame = 1; frame <= e->budget; ++frame)
+        run_frame();
+    if (!same_picture(reference, screen))
+        return fail("picture does not match");
+
+    held = (int)joypad_ids[direction];
+    uint32_t first_change = 0;
+    for (uint32_t frame = 1; frame <= e->press; ++frame) {
+        run_frame();
+        if (first_change == 0 && !same_picture(reference, screen))
+            first_change = frame;
+    }
+    held = -1;
+    const uint32_t last_change = settle(e->after_press);
+
+    region removed = {0}, added = {0};
+    for (uint32_t i = 0; i < PIXELS; ++i) {
+        if (screen[i] < reference[i])
+            add_pixel(&removed, i % WIDTH, i / WIDTH);
+        else if (screen[i] > reference[i])
+            add_pixel(&added, i % WIDTH, i / WIDTH);
+    }
+    printf("%s press: first_change=%" PRIu32 " settled_after=%" PRIu32
+           " removed=%" PRIu32 " ",
+           keys[FIRST_DIRECTION_KEY + direction], first_change, last_change, removed.count);
+    print_box(&removed);
+    printf(" added=%" PRIu32 " ", added.count);
+    print_box(&added);
+    putchar('\n');
+    if (guest_stopped())
+        return false;
+    if (measure(screen).colors < 2)
+        return fail("blank picture");
+    if (!same_region(&removed, &e->removed[direction]) ||
+        !same_region(&added, &e->added[direction]))
+        return direction_fail(direction, "change does not match");
+    return settled(last_change, e->after_press) || direction_fail(direction, "did not settle");
+}
+
+/* A long hold. Black frames are recorded, not judged: a held picture may flash. */
+static bool check_hold(const expectation *e, unsigned direction)
+{
+    for (uint32_t frame = 1; frame <= e->budget; ++frame)
+        run_frame();
+
+    held = (int)joypad_ids[direction];
+    /* A long hold is sampled after the first 100 frames. */
+    const uint32_t start = e->hold > 160 ? 101 : 1;
+    char pattern[PATTERN_FRAMES + 1u] = {0};
+    size_t sampled = 0;
+    uint32_t black = 0;
+    for (uint32_t frame = 1; frame <= e->hold; ++frame) {
+        run_frame();
+        const bool lit = measure(screen).lit.count != 0;
+        black += !lit;
+        if (frame >= start && sampled < PATTERN_FRAMES)
+            pattern[sampled++] = lit ? '1' : '0';
+    }
+    held = -1;
+    const uint32_t last_change = settle(e->after_hold);
+
+    const statistics s = measure(screen);
+    printf("%s hold: frames=%" PRIu32 " black=%" PRIu32 " pattern=%s settled_after=%" PRIu32
+           " lit=%" PRIu32 "\n",
+           keys[FIRST_DIRECTION_KEY + direction], e->hold, black, pattern, last_change,
+           s.lit.count);
+    if (guest_stopped())
+        return false;
+    if (s.colors < 2)
+        return fail("blank picture");
+    return settled(last_change, e->after_hold) || direction_fail(direction, "did not settle");
+}
+
 static int check(const expectation *e, const uint8_t *rom, size_t length)
 {
     static uint32_t reference[PIXELS];
     load(rom, length);
-    if (!check_still_picture(e, reference))
+    if (!check_still_picture(e, reference) || !check_no_input(e, reference))
         return 2;
+    for (unsigned direction = 0; direction < DIRECTIONS; ++direction) {
+        load(rom, length);
+        if (!check_press(e, direction, reference))
+            return 2;
+    }
+    for (unsigned direction = 0; direction < DIRECTIONS; ++direction) {
+        load(rom, length);
+        if (!check_hold(e, direction))
+            return 2;
+    }
     puts("picture check passed");
     return 0;
 }

@@ -96,12 +96,21 @@ check_picture() {
         'right 64 256 64 263 71 64 288 64 295 71' >"$scratch/pad.expect"
     expect_picture 0 'picture check passed' "$scratch/pad.vb" "$scratch/pad.expect"
     cat "$scratch/picture.log"
+    for direction in up down left right; do
+        if ! grep -q "^$direction hold: frames=60 " "$scratch/picture.log"; then
+            printf '%s\n' "Picture checker did not report the $direction hold" >&2
+            exit 1
+        fi
+    done
     if grep -qF -e "$scratch" "$scratch/picture.log"; then
         printf '%s\n' 'Picture checker printed a path' >&2
         exit 1
     fi
     sed 's/^picture 256 /picture 255 /' "$scratch/pad.expect" >"$scratch/lit.expect"
     expect_picture 2 'picture does not match' "$scratch/pad.vb" "$scratch/lit.expect"
+    sed -e 's/^up /was_up /' -e 's/^down /up /' -e 's/^was_up /down /' \
+        "$scratch/pad.expect" >"$scratch/swapped.expect"
+    expect_picture 2 'up change does not match' "$scratch/pad.vb" "$scratch/swapped.expect"
     printf '%s\n' 'Picture checker controls passed'
 }
 
