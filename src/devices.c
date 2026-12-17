@@ -320,7 +320,7 @@ bool cl_devices_read(const cl_devices *d, uint32_t address, unsigned width,
         if ((width != 1 && width != 2) ||
             !vip_register(&d->vip, address & ~UINT32_C(1), &word))
             return false;
-        *value = width == 2 ? word : (word >> (8u * (address & 1u))) & 0xffu;
+        *value = width == 2 ? word : ((uint32_t)word >> (8u * (address & 1u))) & 0xffu;
         return true;
     }
     if (width != 1)
