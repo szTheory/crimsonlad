@@ -438,6 +438,53 @@ static const uint8_t column_cartridge[VIP_WITNESS_ROM_SIZE] = {
     WORD(0x6800),
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
 };
+enum {
+    BUS_ROM_CONSTANT = VIP_WITNESS_ROM_SIZE - 56, /* Where 0xffffffc8 mirrors to. */
+    BUS_ROM_ADDRESS_HIGH = 2,
+    BUS_ROM_STORE = 16,
+    BUS_CHARACTER_STORE = 50,
+    BUS_CHARACTER_FAILURE = 62,
+    BUS_SECOND_STORE = 94,
+    BUS_SECOND_FAILURE = 106
+};
+
+/* Store to a ROM address, then word and byte access to character RAM. */
+static const uint8_t bus_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0xffff), /* MOVHI ffff, r0, r1 */
+    WORD(0xb021), WORD(0xffc8), /* ORI ffc8, r1, r1 (ROM address ffffffc8) */
+    WORD(0xbc40), WORD(0x1357), /* MOVHI 1357, r0, r2 */
+    WORD(0xb042), WORD(0x2468), /* ORI 2468, r2, r2 */
+    [BUS_ROM_STORE] = WORD(0xdc41), WORD(0x0000), /* ST.W r2, 0[r1] */
+    WORD(0xcc61), WORD(0x0000), /* LD.W 0[r1], r3 */
+    WORD(0xbc80), WORD(0x89ab), /* MOVHI 89ab, r0, r4 */
+    WORD(0xb084), WORD(0xcdef), /* ORI cdef, r4, r4 (ROM constant) */
+    WORD(0x0c64), WORD(0x8404), /* CMP r4, r3; BE +4 */
+    WORD(0x6800),
+    WORD(0xb020), WORD(0xffc8), /* ORI ffc8, r0, r1 (character RAM) */
+    WORD(0xbc40), WORD(0xa55a), /* MOVHI a55a, r0, r2 */
+    WORD(0xb042), WORD(0x3cc3), /* ORI 3cc3, r2, r2 */
+    [BUS_CHARACTER_STORE] = WORD(0xdc41), WORD(0x0000), /* ST.W r2, 0[r1] */
+    WORD(0xcc61), WORD(0x0000), /* LD.W 0[r1], r3 */
+    WORD(0x0c62), WORD(0x8404), /* CMP r2, r3; BE +4 */
+    [BUS_CHARACTER_FAILURE] = WORD(0x6800),
+    WORD(0xb080), WORD(0x005a), /* ORI 005a, r0, r4 */
+    WORD(0xd081), WORD(0x0001), /* ST.B r4, 1[r1] */
+    WORD(0xc061), WORD(0x0001), /* LD.B 1[r1], r3 */
+    WORD(0x0c64), WORD(0x8404), /* CMP r4, r3; BE +4 */
+    WORD(0x6800),
+    WORD(0xb020), WORD(0x6008), /* ORI 6008, r0, r1 (character RAM) */
+    WORD(0xbc40), WORD(0x5ac3), /* MOVHI 5ac3, r0, r2 */
+    WORD(0xb042), WORD(0x7e81), /* ORI 7e81, r2, r2 */
+    [BUS_SECOND_STORE] = WORD(0xdc41), WORD(0x0000), /* ST.W r2, 0[r1] */
+    WORD(0xcc61), WORD(0x0000), /* LD.W 0[r1], r3 */
+    WORD(0x0c62), WORD(0x8404), /* CMP r2, r3; BE +4 */
+    [BUS_SECOND_FAILURE] = WORD(0x6800),
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd481), WORD(0x0000), /* ST.H r4, 0[r1] (pass signature) */
+    WORD(0x6800),
+    [BUS_ROM_CONSTANT] = WORD(0xcdef), WORD(0x89ab),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
+};
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -525,6 +572,51 @@ static bool check_column_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_R
     return true;
 }
 
+static bool check_bus_rules(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
+{
+    static const uint8_t constant[] = {0xef, 0xcd, 0xab, 0x89};
+    if (!run_vip_cartridge(m, bus_cartridge, 600, "bus") ||
+        m->wram[0] != 0x5a || m->wram[1] != 0 ||
+        memcmp(bus_cartridge + BUS_ROM_CONSTANT, constant, sizeof(constant)) != 0) {
+        fputs("ROM write and direct VRAM guest assertion failed\n", stderr);
+        return false;
+    }
+    const uint32_t start = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE;
+
+    /* The same store outside the ROM region stops at its own PC. */
+    static const uint8_t regions[] = {0x04, 0x06};
+    for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i) {
+        memcpy(wrong, bus_cartridge, sizeof(bus_cartridge));
+        wrong[BUS_ROM_ADDRESS_HIGH] = 0x00;
+        wrong[BUS_ROM_ADDRESS_HIGH + 1] = regions[i];
+        assert(cl_load(m, wrong, VIP_WITNESS_ROM_SIZE) == CL_CART_OK);
+        if (cl_run(m, 600) != CL_RUN_UNMAPPED_BUS || m->cpu.pc != start + BUS_ROM_STORE ||
+            m->wram[0] != 0 || m->wram[1] != 0) {
+            fputs("Unmapped region store control did not stop at the store\n", stderr);
+            return false;
+        }
+    }
+
+    static const struct {
+        unsigned store;
+        unsigned failure;
+    } dropped[] = {
+        {BUS_CHARACTER_STORE, BUS_CHARACTER_FAILURE},
+        {BUS_SECOND_STORE, BUS_SECOND_FAILURE}
+    };
+    for (size_t i = 0; i < sizeof(dropped) / sizeof(dropped[0]); ++i) {
+        memcpy(wrong, bus_cartridge, sizeof(bus_cartridge));
+        memset(wrong + dropped[i].store, 0, 4); /* Two MOV r0, r0. */
+        if (!run_vip_cartridge(m, wrong, 600, "bus") ||
+            m->cpu.pc != start + dropped[i].failure + 2u ||
+            m->wram[0] != 0 || m->wram[1] != 0) {
+            fputs("Dropped character store control missed the guest comparison\n", stderr);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
     if (!run_vip_cartridge(m, character_cartridge, 600, "character") ||
@@ -564,10 +656,11 @@ static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNES
         uint32_t address;
         unsigned width;
     } unmapped[] = {
-        {0x05ffe, 4}, {0x06000, 1}, {0x06000, 4}, {0x06001, 2}, {0x07fff, 2},
-        {0x0dffe, 4}, {0x0e000, 1}, {0x0e000, 4}, {0x0e001, 2}, {0x0ffff, 2},
-        {0x15ffe, 4}, {0x16000, 1}, {0x16000, 4}, {0x16001, 2}, {0x17fff, 2},
-        {0x1dffe, 4}, {0x1e000, 1}, {0x1e000, 4}, {0x1e001, 2}, {0x1ffff, 2},
+        {0x00001, 2}, {0x00002, 4},
+        {0x05ffe, 4}, {0x06001, 2}, {0x07fff, 2},
+        {0x0dffe, 4}, {0x0e001, 2}, {0x0ffff, 2},
+        {0x15ffe, 4}, {0x16001, 2}, {0x17fff, 2},
+        {0x1dffe, 4}, {0x1e001, 2}, {0x1ffff, 2},
         {0x20000, 2}, {0x78000, 2}
     };
     for (size_t i = 0; i < sizeof(unmapped) / sizeof(unmapped[0]); ++i) {
@@ -576,6 +669,19 @@ static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNES
         uint32_t value;
         assert(!cl_devices_read(&m->devices, address, width, &value));
         assert(!cl_devices_write(&m->devices, address, width, 0xffff));
+    }
+
+    /* Aligned byte and word access reaches framebuffer and character data. */
+    static const uint32_t direct[] = {0x00100, 0x06100};
+    for (size_t i = 0; i < sizeof(direct) / sizeof(direct[0]); ++i) {
+        uint32_t value;
+        assert(cl_devices_write(&m->devices, direct[i], 4, UINT32_C(0x44332211)));
+        assert(cl_devices_read(&m->devices, direct[i], 4, &value));
+        assert(value == UINT32_C(0x44332211));
+        assert(cl_devices_write(&m->devices, direct[i] + 1u, 1, 0xa7));
+        assert(cl_devices_read(&m->devices, direct[i] + 1u, 1, &value) && value == 0xa7);
+        assert(cl_devices_read(&m->devices, direct[i], 4, &value));
+        assert(value == UINT32_C(0x4433a711));
     }
     return true;
 }
@@ -795,12 +901,13 @@ int main(void)
     check_input_audio(&m, rom);
     check_latch();
     if (!check_world_store(&m, rom) || !check_character_store(&m, rom) ||
-        !check_drawing_reset(&m, rom) || !check_column_store(&m, rom))
+        !check_drawing_reset(&m, rom) || !check_column_store(&m, rom) ||
+        !check_bus_rules(&m, rom))
         return 1;
     check_rest(&m);
     if (!check_gplt0(&m) || !check_gplt1(&m) || !check_boot_registers(&m, rom))
         return 1;
     check_boot_register_masks(&m.devices);
-    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register and column table witnesses passed");
+    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register, column table and ROM write and direct VRAM witnesses passed");
     return 0;
 }
