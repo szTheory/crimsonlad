@@ -22,7 +22,8 @@ To check a cartridge's picture and D-pad response, build
 `tools/check-picture.c` with `src/machine.c`, `src/devices.c` and
 `src/libretro.c`. It takes a ROM and an expectation file, drives the core as a
 libretro frontend, prints numbers and fixed text, has a 120-second watchdog and
-writes no file. It exits 0 when the check passes, 2 when it fails and 1 on a
+writes no file. It exits 0 when the check passes, 2 when it fails or the
+watchdog ends it, which it reports as `picture check timed out`, and 1 on a
 usage, file or refusal error. A uniform or black picture always fails, and a
 direction that states no change is refused. The
 expectation has one line for each of ten keys, where a region is

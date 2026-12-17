@@ -2,7 +2,8 @@
 /* Check a cartridge's picture through the libretro callbacks against a stated
    expectation. The output is numbers and fixed text, so that local paths and
    names stay out of logs. No file is written.
-   Exit status: 0 passed, 2 check failed, 1 usage, file or refusal error. */
+   Exit status: 0 passed, 2 check failed or timed out, 1 usage, file or
+   refusal error. */
 #include "libretro.h"
 #include "machine.h" /* CL_ROM_MAX only: every pixel comes from the adapter. */
 
@@ -513,6 +514,17 @@ static int check(const expectation *e, const uint8_t *rom, size_t length)
     return 0;
 }
 
+/* The frame limits allow more than the watchdog does on a slow host, so say
+ * that it was the watchdog. Only async-signal-safe calls belong here. */
+static void timed_out(int signal_number)
+{
+    (void)signal_number;
+    static const char message[] = "picture check timed out\n";
+    const ssize_t written = write(STDERR_FILENO, message, sizeof(message) - 1u);
+    (void)written;
+    _exit(2);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -521,7 +533,7 @@ int main(int argc, char **argv)
     }
     /* Numbers stay ahead of the message that judges them in a shared log. */
     if (setvbuf(stdout, NULL, _IOLBF, BUFSIZ) != 0 ||
-        signal(SIGALRM, SIG_DFL) == SIG_ERR) {
+        signal(SIGALRM, timed_out) == SIG_ERR) {
         fputs("Could not set up the picture check\n", stderr);
         return 1;
     }

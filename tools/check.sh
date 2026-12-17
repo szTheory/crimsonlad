@@ -157,7 +157,32 @@ check_picture_failures() {
     sed 's/^up .*/up 0 0 0 0 0 0 0 0 0 0/' "$scratch/pad.expect" >"$scratch/dead.expect"
     expect_picture 1 'Bad expectation' "$scratch/dead-up.vb" "$scratch/dead.expect"
     printf '%s\n' 'Picture checker failure controls passed'
+    check_picture_watchdog
     check_picture_refusals
+}
+
+# The watchdog must say so. Signal a long run once it has printed its first
+# line, instead of waiting for the alarm.
+check_picture_watchdog() {
+    sed -e 's/^hold 60$/hold 10000/' -e 's/^after_hold 20$/after_hold 10000/' \
+        "$scratch/pad.expect" >"$scratch/slow.expect"
+    "$scratch/check-picture" "$scratch/pad.vb" "$scratch/slow.expect" \
+        >"$scratch/picture.log" 2>&1 &
+    checker=$!
+    waited=0
+    until grep -q '^picture:' "$scratch/picture.log" || [ "$waited" -ge 60 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    kill -ALRM "$checker" || true
+    status=0
+    wait "$checker" || status=$?
+    if [ "$status" -ne 2 ] || ! grep -q '^picture check timed out$' "$scratch/picture.log"; then
+        cat "$scratch/picture.log" >&2
+        printf '%s\n' "Picture checker exited $status, expected 2: picture check timed out" >&2
+        exit 1
+    fi
+    printf '%s\n' 'Picture checker watchdog control passed'
 }
 
 # Every refusal rule of the expectation parser, each broken alone, then the
