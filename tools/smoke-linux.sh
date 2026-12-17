@@ -37,12 +37,16 @@ grep -Fx 'supported_extensions = "vb|vboy"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'Platform: Linux x86-64' "$stage/BUILD.txt"
 
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Ifixtures -isystem third_party \
-    fixtures/diagnostic.c tests/libretro.c "$stage/crimsonlad_libretro.so" -o "$scratch/installed-probe"
+    fixtures/diagnostic.c fixtures/witness-cart.c tests/libretro.c "$stage/crimsonlad_libretro.so" \
+    -o "$scratch/installed-probe"
 "$scratch/installed-probe" "$stage/crimsonlad-diagnostic.vb"
+glibc=$(objdump -T "$stage/crimsonlad_libretro.so" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+[ -n "$glibc" ] || { echo 'No GLIBC symbol version found in the core' >&2; exit 1; }
+printf 'Highest GLIBC symbol version: %s\n' "$glibc"
 
 Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp 3>"$scratch/display" >"$scratch/xvfb.log" 2>&1 &
 xvfb=$!
-for tick in 1 2 3 4 5 6 7 8 9 10; do
+for _ in 1 2 3 4 5 6 7 8 9 10; do
     [ ! -s "$scratch/display" ] || break
     kill -0 "$xvfb" 2>/dev/null || { cat "$scratch/xvfb.log"; exit 1; }
     sleep 0.1
@@ -80,8 +84,16 @@ if ! timeout 28 python3 tests/retroarch-display.py; then
     xdotool search --onlyvisible --name . getwindowname %@ 2>/dev/null || true
     exit 1
 fi
-wait "$frontend"
+status=0
+wait "$frontend" || status=$?
 frontend=
+if [ "$status" -ne 0 ]; then
+    tail -60 "$scratch/frontend.log"
+    echo "RetroArch did not exit cleanly: status $status" >&2
+    exit "$status"
+fi
 printf 'Installed frontend: %s\n' "$(retroarch --version | sed -n '2p')"
+printf 'Installed test platform: %s\n' "$(uname -sm)"
+printf 'Display probe runtime: %s\n' "$(python3 --version)"
 sed -n '1,3p' "$stage/BUILD.txt"
 sha256sum "$archive" | awk '{print "Verified archive SHA-256: " $1}'

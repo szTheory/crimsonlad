@@ -4,22 +4,292 @@ cd "$(git rev-parse --show-toplevel)"
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 
+compiler=${CC:-cc}
+case $("$compiler" --version) in
+    *clang*) analyzer=clang ;;
+    *GCC*|*'Free Software Foundation'*) analyzer=gcc ;;
+    *) printf '%s\n' 'unsupported compiler' >&2; exit 1 ;;
+esac
+
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/crimsonlad-check.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
-compiler=${CC:-cc}
 set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wstrict-prototypes -Isrc -Ifixtures -isystem third_party
-"$compiler" "$@" -O2 src/machine.c src/devices.c tests/witness.c -o "$scratch/witness"
-"$scratch/witness"
-"$compiler" "$@" -O2 src/machine.c src/devices.c fixtures/diagnostic.c tests/devices.c -o "$scratch/devices"
-"$scratch/devices"
-"$compiler" "$@" -O2 src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tests/libretro.c -o "$scratch/libretro"
-"$scratch/libretro"
-for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c; do
-    case $("$compiler" --version) in
-        *clang*) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
-                     "$source" -o "$scratch/analysis.plist" ;;
-        *GCC*|*'Free Software Foundation'*)
-            "$compiler" "$@" -fanalyzer -c "$source" -o "$scratch/analysis.o" ;;
+
+# The core source, info file and package guide must name the same version.
+versions_agree() {
+    core=$(sed -n 's/^#define CORE_VERSION "\(.*\)"$/\1/p' "$1")
+    info=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$2")
+    guide=$(sed -n '1s/^# CrimsonLad \(.*\) preview$/\1/p' "$3")
+    [ -n "$core" ] && [ "$core" = "$info" ] && [ "$core" = "$guide" ]
+}
+tracked_info=retroarch/crimsonlad_libretro.info
+if ! versions_agree src/libretro.c "$tracked_info" docs/preview.md; then
+    printf '%s\n' 'Version strings disagree' >&2
+    exit 1
+fi
+sed 's/^display_version = .*/display_version = "0.0.0-other"/' "$tracked_info" >"$scratch/other.info"
+if versions_agree src/libretro.c "$scratch/other.info" docs/preview.md; then
+    printf '%s\n' 'Version check accepted a different info file' >&2
+    exit 1
+fi
+printf '%s\n' 'Version strings agree'
+
+# Run the replay probe and require an exit status.
+expect_replay() {
+    want=$1
+    shift
+    status=0
+    "$scratch/replay" "$@" >"$scratch/replay.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ]; then
+        cat "$scratch/replay.log" >&2
+        printf '%s\n' "Replay probe exited $status, expected $want" >&2
+        exit 1
+    fi
+}
+expect_replay_output() {
+    if ! grep -q "$1" "$scratch/replay.log"; then
+        cat "$scratch/replay.log" >&2
+        printf '%s\n' "Replay probe did not report: $1" >&2
+        exit 1
+    fi
+}
+check_replay() {
+    "$scratch/make-diagnostic" "$scratch/diagnostic.vb"
+    expect_replay 0 "$scratch/diagnostic.vb" 1000000
+    expect_replay_output 'guest budget exhausted'
+    head -c 1024 /dev/zero | LC_ALL=C tr '\0' '\377' >"$scratch/stop.vb"
+    expect_replay 2 "$scratch/stop.vb" 1000000
+    expect_replay_output 'unsupported guest opcode at PC=fffffff0'
+    expect_replay 1 "$scratch/absent-cartridge.vb" 1000000
+    if grep -qF -e absent-cartridge -e "$scratch" "$scratch/replay.log"; then
+        printf '%s\n' 'Replay probe printed a path' >&2
+        exit 1
+    fi
+    for budget in 0 12x 4294967296; do
+        expect_replay 1 "$scratch/diagnostic.vb" "$budget"
+    done
+    printf '%s\n' 'Replay probe checks passed'
+}
+
+# Run the picture checker and require an exit status and a message.
+expect_picture() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$scratch/check-picture" "$@" >"$scratch/picture.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -q "$message" "$scratch/picture.log"; then
+        cat "$scratch/picture.log" >&2
+        printf '%s\n' "Picture checker exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+# The expectation describes the cells of the authored pad cartridge only.
+check_picture() {
+    "$scratch/make-pad-witness" positive "$scratch/pad.vb"
+    printf '%s\n' 'budget 10' 'press 10' 'after_press 20' 'hold 60' 'after_hold 20' \
+        'picture 256 64 64 263 71 058a703da34ed325' \
+        'up 64 64 64 71 71 64 96 64 103 71' \
+        'down 64 128 64 135 71 64 160 64 167 71' \
+        'left 64 192 64 199 71 64 224 64 231 71' \
+        'right 64 256 64 263 71 64 288 64 295 71' >"$scratch/pad.expect"
+    expect_picture 0 'picture check passed' "$scratch/pad.vb" "$scratch/pad.expect"
+    cat "$scratch/picture.log"
+    for direction in up down left right; do
+        if ! grep -q "^$direction hold: frames=60 " "$scratch/picture.log"; then
+            printf '%s\n' "Picture checker did not report the $direction hold" >&2
+            exit 1
+        fi
+    done
+    if grep -qF -e "$scratch" "$scratch/picture.log"; then
+        printf '%s\n' 'Picture checker printed a path' >&2
+        exit 1
+    fi
+    sed 's/^picture 256 /picture 255 /' "$scratch/pad.expect" >"$scratch/lit.expect"
+    expect_picture 2 'picture does not match' "$scratch/pad.vb" "$scratch/lit.expect"
+    sed -e 's/^up /was_up /' -e 's/^down /up /' -e 's/^was_up /down /' \
+        "$scratch/pad.expect" >"$scratch/swapped.expect"
+    expect_picture 2 'up change does not match' "$scratch/pad.vb" "$scratch/swapped.expect"
+    printf '%s\n' 'Picture checker controls passed'
+    check_picture_failures
+}
+
+# Each way a picture can fail has its own authored cartridge and message.
+expect_failing_variant() {
+    "$scratch/make-pad-witness" "$1" "$scratch/$1.vb"
+    expect_picture 2 "$2" "$scratch/$1.vb" "$scratch/pad.expect"
+}
+# The held variants must get past every press and fail in a hold.
+require_presses_passed() {
+    if ! grep -q '^right press:' "$scratch/picture.log"; then
+        cat "$scratch/picture.log" >&2
+        printf '%s\n' 'Picture checker failed before the holds' >&2
+        exit 1
+    fi
+}
+check_picture_failures() {
+    expect_failing_variant blank 'blank picture'
+    expect_failing_variant uniform 'blank picture'
+    sed 's/^budget 10$/budget 2/' "$scratch/pad.expect" >"$scratch/short.expect"
+    expect_picture 2 'blank picture' "$scratch/pad.vb" "$scratch/short.expect"
+    expect_failing_variant drift 'picture changed without input'
+    expect_failing_variant held-stop 'guest stopped'
+    require_presses_passed
+    expect_failing_variant held-restless 'up did not settle'
+    require_presses_passed
+    printf '%s\n' 'Picture checker failure controls passed'
+    check_picture_refusals
+}
+
+# Every refusal rule of the expectation parser, each broken alone, then the
+# accepted forms and the file and argument refusals.
+refuse_file() {
+    expect_picture 1 'Bad expectation' "$scratch/pad.vb" "$scratch/bad.expect"
+}
+# Change the authored expectation with a sed script that must have an effect.
+refuse_edit() {
+    sed "$@" "$scratch/pad.expect" >"$scratch/bad.expect"
+    if cmp -s "$scratch/pad.expect" "$scratch/bad.expect"; then
+        printf '%s\n' "Parser control changed nothing: $*" >&2
+        exit 1
+    fi
+    refuse_file
+}
+# Append one line, after removing the line for a key if one is named.
+refuse_line() {
+    { sed "/^$1 /d" "$scratch/pad.expect"; printf "$2\n"; } >"$scratch/bad.expect"
+    refuse_file
+}
+# A file or argument refusal must not repeat a path or a file name.
+expect_pathless() {
+    expect_picture 1 "$@"
+    if grep -qF -e "$scratch" -e absent- -e short.vb "$scratch/picture.log"; then
+        printf '%s\n' 'Picture checker printed a path' >&2
+        exit 1
+    fi
+}
+check_picture_refusals() {
+    # Keys: an unknown one, a repeated one and a missing one. No line is named
+    # "unknown", so the first two only append.
+    refuse_line unknown 'unknown 1'
+    refuse_line unknown 'press 10'
+    refuse_edit '/^hold /d'
+    # Integers.
+    refuse_edit 's/^budget 10$/budget 0/'
+    refuse_edit 's/^budget 10$/budget 10001/'
+    refuse_edit 's/^after_press 20$/after_press 1/'
+    refuse_edit 's/^after_hold 20$/after_hold 1/'
+    refuse_edit 's/^press 10$/press +10/'
+    refuse_edit 's/^press 10$/press 10x/'
+    # Field counts.
+    refuse_edit 's/^press 10$/press/'
+    refuse_edit 's/^press 10$/press 10 1/'
+    refuse_edit 's/^picture .*/& 1/'
+    refuse_edit 's/^up .*/& 1/'
+    refuse_edit 's/^\(up .*\) [0-9]*$/\1/'
+    # Ranges.
+    refuse_edit 's/^picture 256 /picture 86017 /'
+    refuse_edit 's/^\(picture 256 64 64\) 263 /\1 384 /'
+    refuse_edit 's/^\(picture 256 64 64 263\) 71 /\1 224 /'
+    # Corner order.
+    refuse_edit 's/^picture 256 64 64 263 /picture 256 264 64 263 /'
+    refuse_edit 's/^picture 256 64 64 /picture 256 64 72 /'
+    refuse_edit 's/^\(up 64 64 64 71 71 64\) 96 64 103 /\1 103 64 96 /'
+    # An empty set has no box.
+    refuse_edit 's/^up 64 /up 0 /'
+    # Hash digits.
+    refuse_edit 's/058a703da34ed325$/058a703da34ed32/'
+    refuse_edit 's/058a703da34ed325$/058a703da34ed3255/'
+    refuse_edit 's/058a703da34ed325$/058a703da34ed32g/'
+    # Line length and bytes. The zero-padded value and the zero byte would
+    # read as "press 10" without their own rules.
+    refuse_line press "press 10$(printf '%130s' '')"
+    refuse_line press "press $(printf '%0122d' 10)" # 128 bytes, one too many.
+    refuse_line press 'press 10\000'
+    printf '%s\n' 'Bad expectation controls refused'
+
+    # Accepted forms: any line order, and an empty set with a zero box.
+    sed '1!G;h;$!d' "$scratch/pad.expect" >"$scratch/reversed.expect"
+    expect_picture 0 'picture check passed' "$scratch/pad.vb" "$scratch/reversed.expect"
+    sed 's/^up 64 64 64 71 71 /up 0 0 0 0 0 /' "$scratch/pad.expect" >"$scratch/empty.expect"
+    expect_picture 2 'up change does not match' "$scratch/pad.vb" "$scratch/empty.expect"
+
+    # Files and arguments.
+    expect_pathless 'Could not read the cartridge' \
+        "$scratch/absent-cartridge.vb" "$scratch/pad.expect"
+    head -c 16 /dev/zero >"$scratch/short.vb"
+    expect_pathless 'Cartridge refused' "$scratch/short.vb" "$scratch/pad.expect"
+    head -c 16777217 /dev/zero >"$scratch/long.vb"
+    expect_pathless 'Could not read the cartridge' "$scratch/long.vb" "$scratch/pad.expect"
+    expect_pathless 'Could not read the expectation' \
+        "$scratch/pad.vb" "$scratch/absent-expectation"
+    expect_pathless 'usage: check-picture ROM EXPECTATION' "$scratch/pad.vb"
+    printf '%s\n' 'Picture checker refusal controls passed'
+}
+
+# Build and run every test with the given compiler flags.
+run_tests() {
+    "$compiler" "$@" src/machine.c src/devices.c tests/witness.c -o "$scratch/witness"
+    "$scratch/witness"
+    "$compiler" "$@" src/machine.c src/devices.c tests/shr.c -o "$scratch/shr"
+    "$scratch/shr"
+    "$compiler" "$@" src/machine.c src/devices.c tests/shl.c -o "$scratch/shl"
+    "$scratch/shl"
+    "$compiler" "$@" src/machine.c src/devices.c tests/cpu.c -o "$scratch/cpu"
+    "$scratch/cpu"
+    "$compiler" "$@" src/machine.c src/devices.c tests/display.c -o "$scratch/display"
+    "$scratch/display"
+    "$compiler" "$@" src/machine.c src/devices.c fixtures/diagnostic.c tests/devices.c -o "$scratch/devices"
+    "$scratch/devices"
+    "$compiler" "$@" src/machine.c src/devices.c src/libretro.c \
+        fixtures/diagnostic.c fixtures/witness-cart.c tests/libretro.c -o "$scratch/libretro"
+    "$scratch/libretro"
+    "$compiler" "$@" src/machine.c src/devices.c tools/replay.c -o "$scratch/replay"
+    "$compiler" "$@" fixtures/diagnostic.c tools/make-diagnostic.c -o "$scratch/make-diagnostic"
+    check_replay
+    "$compiler" "$@" fixtures/witness-cart.c tests/make-pad-witness.c -o "$scratch/make-pad-witness"
+    "$compiler" "$@" src/machine.c src/devices.c src/libretro.c tools/check-picture.c \
+        -o "$scratch/check-picture"
+    check_picture
+}
+run_tests "$@" -O2
+# UBSan reports and exits 0 unless recovery is off.
+sanitize='-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all'
+# A sanitizer abort must not pass for a status that a test expects, such as 1.
+export ASAN_OPTIONS=abort_on_error=0:exitcode=99
+export UBSAN_OPTIONS=abort_on_error=0:exitcode=99
+export LSAN_OPTIONS=exitcode=99
+# shellcheck disable=SC2086 # The flags are separate words.
+run_tests "$@" $sanitize
+
+# A sanitizer that reports nothing would pass any test. Each authored fault must fail.
+# shellcheck disable=SC2086
+"$compiler" "$@" $sanitize tests/canary.c -o "$scratch/canary"
+expect_report() {
+    # The subshell keeps the shell's abort notice in the log.
+    status=0
+    ("$scratch/canary" "$1"; exit "$?") >"$scratch/canary.log" 2>&1 || status=$?
+    if [ "$status" -ne 99 ]; then
+        cat "$scratch/canary.log" >&2
+        printf '%s\n' "Sanitizer canary $1 exited $status, expected 99" >&2
+        exit 1
+    fi
+    if ! grep -q "$2" "$scratch/canary.log"; then
+        cat "$scratch/canary.log" >&2
+        printf '%s\n' "Sanitizer canary $1 failed without its report" >&2
+        exit 1
+    fi
+}
+expect_report heap heap-buffer-overflow
+expect_report overflow 'signed integer overflow'
+printf '%s\n' 'Sanitizer canaries failed as required'
+
+for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c \
+    fixtures/witness-cart.c tools/replay.c tools/check-picture.c; do
+    case $analyzer in
+        clang) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
+                   "$source" -o "$scratch/analysis.plist" ;;
+        gcc) "$compiler" "$@" -fanalyzer -c "$source" -o "$scratch/analysis.o" ;;
     esac
 done

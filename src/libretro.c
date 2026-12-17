@@ -3,10 +3,13 @@
 #include "machine.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define CORE_VERSION "0.1.0"
+#define CORE_VERSION "0.2.0"
+/* Frontends save this key in their config files, so it must not change. */
+#define AVERAGE_KEY "crimsonlad_frame_average"
 
 static retro_environment_t environment;
 static retro_log_printf_t logger;
@@ -22,6 +25,56 @@ static unsigned port_device = RETRO_DEVICE_JOYPAD;
 static cl_machine *machine;
 static uint8_t *rom;
 static bool stopped;
+
+/* Presentation only, never guest state: the latest left-eye picture of each
+   framebuffer, for a guest that shows different pictures in the two. */
+static bool average = true;
+static uint8_t history[2][CL_PACKED_EYE];
+static bool history_valid[2];
+static uint64_t history_frame; /* The last frame recorded. */
+
+static void clear_history(void)
+{
+    history_valid[0] = false;
+    history_valid[1] = false;
+    history_frame = 0;
+}
+
+static void record_history(const cl_vip *vip)
+{
+    if (vip->frame_number == history_frame)
+        return;
+    history_frame = vip->frame_number;
+    if (!vip->eye_from_drawing) { /* Display or XPEN off. */
+        history_valid[0] = false;
+        history_valid[1] = false;
+        return;
+    }
+    memcpy(history[vip->eye_buffer], vip->eye[CL_EYE_LEFT], CL_PACKED_EYE);
+    history_valid[vip->eye_buffer] = true;
+}
+
+/* On unless the frontend answers "disabled". */
+static void read_options(void)
+{
+    struct retro_variable variable = { .key = AVERAGE_KEY };
+    average = !(environment(RETRO_ENVIRONMENT_GET_VARIABLE, &variable) &&
+                variable.value != NULL && strcmp(variable.value, "disabled") == 0);
+}
+
+/* Log the first guest stop and ask the frontend to show it: a stopped guest is
+   otherwise only a frozen picture. The text names no path. */
+static void report_stop(cl_run_result result)
+{
+    /* Static: the frontend may keep the pointer after the call. */
+    static char text[128];
+    (void)snprintf(text, sizeof(text), "CrimsonLad: %s at PC=%08" PRIx32,
+                   cl_run_result_name(result), machine->cpu.pc);
+    if (logger != NULL)
+        logger(RETRO_LOG_ERROR, "%s\n", text);
+    struct retro_message message = { .msg = text, .frames = 300 }; /* 6 s. */
+    (void)environment(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
 
 static void report(const char *message)
 {
@@ -51,6 +104,11 @@ void retro_set_environment(retro_environment_t callback)
         {0, 0, 0, 0, NULL}
     };
     (void)environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void *)description);
+    static const struct retro_variable variables[] = {
+        {AVERAGE_KEY, "Average displayed buffers; enabled|disabled"},
+        {NULL, NULL}
+    };
+    (void)environment(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)variables);
 }
 
 void retro_set_video_refresh(retro_video_refresh_t callback)
@@ -92,12 +150,14 @@ void retro_unload_game(void)
     machine = NULL;
     rom = NULL;
     stopped = false;
+    clear_history();
 }
 
 void retro_deinit(void)
 {
     retro_unload_game();
     logger = NULL;
+    average = true;
     port_device = RETRO_DEVICE_JOYPAD;
 }
 
@@ -177,6 +237,7 @@ bool retro_load_game(const struct retro_game_info *game)
     retro_unload_game();
     machine = new_machine;
     rom = new_rom;
+    read_options();
     return true;
 }
 
@@ -193,6 +254,7 @@ void retro_reset(void)
     if (machine != NULL) {
         cl_reset(machine);
         stopped = false;
+        clear_history();
     }
 }
 
@@ -222,18 +284,35 @@ static uint16_t poll_buttons(void)
     return result;
 }
 
+static uint32_t color(const uint8_t *eye, unsigned x, unsigned y)
+{
+    static const uint32_t palette[] = {0x000000u, 0x580000u, 0xaa0808u, 0xff2020u};
+    return palette[(eye[x * (CL_HEIGHT / 4u) + y / 4u] >> (2u * (y % 4u))) & 3];
+}
+
+/* The mean of each XRGB channel, rounded down. */
+static uint32_t mean(uint32_t a, uint32_t b)
+{
+    return (a & b) + (((a ^ b) & 0xfefefefeu) >> 1);
+}
+
 static void present(void)
 {
     if (video_refresh == NULL)
         return;
     static uint32_t pixels[CL_WIDTH * CL_HEIGHT];
-    static const uint32_t palette[] = {0x000000u, 0x580000u, 0xaa0808u, 0xff2020u};
-    const uint8_t *eye = machine->devices.vip.eye[CL_EYE_LEFT];
+    const cl_vip *vip = &machine->devices.vip;
+    const uint8_t *eye = vip->eye[CL_EYE_LEFT];
+    /* Averaged, not the maximum, so that the duty cycle stays visible. */
+    const uint8_t *other =
+        average && vip->eye_from_drawing && history_valid[0] && history_valid[1]
+            ? history[vip->eye_buffer ^ 1u] : NULL;
     for (unsigned x = 0; x < CL_WIDTH; ++x) {
-        for (unsigned y = 0; y < CL_HEIGHT; y += 4) {
-            const uint8_t packed = eye[x * (CL_HEIGHT / 4u) + y / 4u];
-            for (unsigned i = 0; i < 4; ++i)
-                pixels[(y + i) * CL_WIDTH + x] = palette[(packed >> (i * 2u)) & 3];
+        for (unsigned y = 0; y < CL_HEIGHT; ++y) {
+            uint32_t pixel = color(eye, x, y);
+            if (other != NULL)
+                pixel = mean(pixel, color(other, x, y));
+            pixels[y * CL_WIDTH + x] = pixel;
         }
     }
     video_refresh(pixels, CL_WIDTH, CL_HEIGHT, CL_WIDTH * sizeof(*pixels));
@@ -263,14 +342,16 @@ void retro_run(void)
 {
     if (machine == NULL)
         return;
+    bool updated = false;
+    if (environment(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+        read_options();
     cl_set_pad(&machine->devices.pad, poll_buttons());
     const cl_run_result result = cl_run(machine, CL_FRAME_CLOCKS);
     if (result != CL_RUN_BUDGET && !stopped) {
         stopped = true;
-        if (logger != NULL)
-            logger(RETRO_LOG_ERROR, "CrimsonLad: %s at PC=%08" PRIx32 "\n",
-                   cl_run_result_name(result), machine->cpu.pc);
+        report_stop(result);
     }
+    record_history(&machine->devices.vip);
     present();
     send_audio();
 }
