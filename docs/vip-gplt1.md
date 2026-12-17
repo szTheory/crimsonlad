@@ -12,19 +12,23 @@ It writes distinct GPLT0 and GPLT1 values, checks both, then clears GPLT1
 and checks both again. The same check verifies that interrupt enable,
 interrupt pending and display control retain their expected values.
 
-To reproduce the negative control, use a temporary copy of
-`src/devices.c` and make the `VIP_GPLT1` write case return `true`
-immediately when `(value & 0xffffu) == 0`. Build the device witness with
-that copy and the same inputs as `tools/check.sh`. The zero store retires,
-then the guest halts at the failed comparison at `fffffc50` with stale
-masked readback `00000078`.
+To reproduce the negative control, extract revision
+`b9e62a93076020473b8fc81e862835c0479cab5c` with `git archive` into a
+temporary directory. In its `src/devices.c`, make the `VIP_GPLT1` write
+case return `true` immediately when `(value & 0xffffu) == 0`. Build the
+device witness with the same inputs as that revision's `tools/check.sh`.
+The zero store retires, then the guest halts at the failed comparison at
+`fffffc50` with stale masked readback `00000078`.
 
 ## Replay the pinned demo
 
-Follow the [pinned replay procedure](vip-store.md#replay-the-pinned-demo)
-with clean v0.9 revision `cadcee2e0a975828c6b71b05a882876f86559b08`
-as the baseline. Use the same digest, normal reset, 4,000,000 guest-clock
-budget and five-second watchdog for each run.
+Follow the [pinned replay
+procedure](vip-store.md#replay-the-pinned-demo) with clean v0.9 revision
+`cadcee2e0a975828c6b71b05a882876f86559b08` as the baseline. For the
+corrected core and probe, use revision
+`b9e62a93076020473b8fc81e862835c0479cab5c` extracted with `git archive`
+in place of the current source. Use the same digest, normal reset,
+4,000,000 guest-clock budget and five-second watchdog for each run.
 
 | Core | First unmapped halfword store | PC | Instruction | Guest clocks |
 | --- | --- | --- | --- | ---: |
