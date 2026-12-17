@@ -485,6 +485,56 @@ static const uint8_t bus_cartridge[VIP_WITNESS_ROM_SIZE] = {
     [BUS_ROM_CONSTANT] = WORD(0xcdef), WORD(0x89ab),
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
 };
+enum {
+    IDLE_CCR_VALUE = 18, IDLE_CCR_STORE = 20,
+    IDLE_TCR_VALUE = 34, IDLE_TCR_STORE = 36,
+    IDLE_LRV6_VALUE = 106, IDLE_LRV6_STORE = 108,
+    IDLE_INT2_VALUE = 122, IDLE_INT2_STORE = 124,
+    IDLE_EXTRA_STORE = 164, IDLE_EXTRA_DISPLACEMENT = 166
+};
+
+/* ORI value, r0, r2 and ST.B r2 to link or timer (r1) or sound (r3). */
+#define IDLE_VALUE(value) WORD(0xb040), WORD(value)
+#define LINK_STORE(offset) WORD(0xd041), WORD(offset)
+#define SOUND_STORE(offset) WORD(0xd043), WORD(offset)
+
+static const uint8_t idle_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0x0200), /* MOVHI 0200, r0, r1 (link, timer and pad) */
+    WORD(0xbc60), WORD(0x0100), /* MOVHI 0100, r0, r3 (VSU) */
+    IDLE_VALUE(0x80), LINK_STORE(0x08), /* CDTR */
+    IDLE_VALUE(0x14),
+    [IDLE_CCR_STORE] = LINK_STORE(0x00), /* CCR: external-clock start */
+    IDLE_VALUE(0xff), LINK_STORE(0x04), /* CCSR */
+    IDLE_VALUE(0x00),
+    [IDLE_TCR_STORE] = LINK_STORE(0x20), /* TCR */
+    IDLE_VALUE(0x80), LINK_STORE(0x28), /* SCR */
+    IDLE_VALUE(0x01), SOUND_STORE(0x580), /* SSTOP */
+    IDLE_VALUE(0x00), SOUND_STORE(0x580),
+    IDLE_VALUE(0x00), SOUND_STORE(0x404), /* LRV, channels 1 to 6 */
+    IDLE_VALUE(0x00), SOUND_STORE(0x444),
+    IDLE_VALUE(0x00), SOUND_STORE(0x484),
+    IDLE_VALUE(0x00), SOUND_STORE(0x4c4),
+    IDLE_VALUE(0x00), SOUND_STORE(0x504),
+    IDLE_VALUE(0x00),
+    [IDLE_LRV6_STORE] = SOUND_STORE(0x544),
+    IDLE_VALUE(0x00), SOUND_STORE(0x400), /* INT, channels 1 to 6 */
+    IDLE_VALUE(0x00),
+    [IDLE_INT2_STORE] = SOUND_STORE(0x440),
+    IDLE_VALUE(0x00), SOUND_STORE(0x480),
+    IDLE_VALUE(0x00), SOUND_STORE(0x4c0),
+    IDLE_VALUE(0x00), SOUND_STORE(0x500),
+    IDLE_VALUE(0x00), SOUND_STORE(0x540),
+    IDLE_VALUE(0x00),
+    [IDLE_EXTRA_STORE] = LINK_STORE(0x04), /* CCSR again; a control moves it to CCR */
+    WORD(0xb080), WORD(0x005a), /* ORI 005a, r0, r4 */
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd481), WORD(0x0000), /* ST.H r4, 0[r1] (pass signature) */
+    WORD(0x6800),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
+};
+#undef SOUND_STORE
+#undef LINK_STORE
+#undef IDLE_VALUE
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -889,6 +939,118 @@ static bool check_boot_registers(cl_machine *m, uint8_t wrong[static VIP_WITNESS
     return expect_boot_failure(m, wrong, BOOT_GPLT2_FAILURE, 0x40, "aliased store");
 }
 
+static void check_idle_values(cl_devices *d)
+{
+    /* A value is accepted when it sets none of the refused bits, or has a
+       required bit set. */
+    static const struct {
+        uint32_t address;
+        unsigned refused_bits;
+        unsigned required_bits;
+        unsigned accepted;
+    } registers[] = {
+        {0x02000000, 0x04, 0x10, 192}, {0x02000004, 0x00, 0, 256},
+        {0x02000008, 0x00, 0, 256}, {0x02000020, 0x01, 0, 128},
+        {0x01000440, 0x80, 0, 128}, {0x01000480, 0x80, 0, 128},
+        {0x010004c0, 0x80, 0, 128}, {0x01000500, 0x80, 0, 128},
+        {0x01000540, 0x80, 0, 128}, {0x01000444, 0xff, 0, 1},
+        {0x01000484, 0xff, 0, 1}, {0x010004c4, 0xff, 0, 1},
+        {0x01000504, 0xff, 0, 1}, {0x01000544, 0xff, 0, 1}
+    };
+    for (size_t i = 0; i < sizeof(registers) / sizeof(registers[0]); ++i) {
+        unsigned accepted = 0;
+        for (unsigned value = 0; value < 256; ++value) {
+            d->link_pending = false;
+            const bool expected = (value & registers[i].refused_bits) == 0 ||
+                                  (value & registers[i].required_bits) != 0;
+            assert(cl_devices_write(d, registers[i].address, 1, value) == expected);
+            accepted += expected;
+        }
+        assert(accepted == registers[i].accepted);
+    }
+    d->link_pending = false;
+}
+
+static bool check_idle_registers(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
+{
+    if (!run_vip_cartridge(m, idle_cartridge, 600, "idle register") ||
+        m->wram[0] != 0x5a || m->wram[1] != 0) {
+        fputs("Idle register guest assertion failed\n", stderr);
+        return false;
+    }
+
+    static const struct {
+        unsigned patch;
+        uint8_t value;
+        unsigned store;
+    } controls[] = {
+        {IDLE_CCR_VALUE, 0x04, IDLE_CCR_STORE},     /* Internal-clock start. */
+        {IDLE_TCR_VALUE, 0x01, IDLE_TCR_STORE},     /* Timer enable. */
+        {IDLE_INT2_VALUE, 0x80, IDLE_INT2_STORE},   /* Channel 2 output enable. */
+        {IDLE_LRV6_VALUE, 0x01, IDLE_LRV6_STORE},   /* Channel 6 volume. */
+        {IDLE_EXTRA_DISPLACEMENT, 0x00, IDLE_EXTRA_STORE} /* CCR 00 while pending. */
+    };
+    for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+        memcpy(wrong, idle_cartridge, sizeof(idle_cartridge));
+        wrong[controls[i].patch] = controls[i].value;
+        assert(cl_load(m, wrong, VIP_WITNESS_ROM_SIZE) == CL_CART_OK);
+        const uint32_t store_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE + controls[i].store;
+        if (cl_run(m, 600) != CL_RUN_UNMAPPED_BUS || m->cpu.pc != store_pc ||
+            m->wram[0] != 0 || m->wram[1] != 0) {
+            fprintf(stderr, "Idle register control %zu did not stop at its store\n", i);
+            return false;
+        }
+    }
+
+    cl_devices *d = &m->devices;
+    cl_reset(m);
+    check_idle_values(d);
+
+    cl_reset(m);
+    assert(cl_devices_write(d, 0x02000000, 1, 0x14));
+    assert(!cl_devices_write(d, 0x02000000, 1, 0x00));
+    assert(cl_devices_write(d, 0x02000000, 1, 0x10));
+    assert(!cl_devices_write(d, 0x02000000, 1, 0x00));
+    cl_reset(m);
+    assert(cl_devices_write(d, 0x02000000, 1, 0x00));
+    assert(!cl_devices_write(d, 0x02000000, 1, 0x04));
+    assert(cl_devices_write(d, 0x02000000, 1, 0x00));
+
+    uint32_t value;
+    assert(!cl_devices_write(d, 0x02000000, 2, 0));
+    assert(!cl_devices_write(d, 0x02000000, 4, 0));
+    assert(!cl_devices_write(d, 0x01000440, 2, 0));
+    assert(!cl_devices_write(d, 0x01000440, 4, 0));
+    static const uint32_t unreadable[] = {
+        0x02000000, 0x02000004, 0x02000008, 0x02000020, 0x01000440
+    };
+    for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i)
+        assert(!cl_devices_read(d, unreadable[i], 1, &value));
+    static const uint32_t unwritable[] = {0x0200000c, 0x02000018, 0x0200001c, 0x01000448};
+    for (size_t i = 0; i < sizeof(unwritable) / sizeof(unwritable[0]); ++i)
+        assert(!cl_devices_write(d, unwritable[i], 1, 0));
+
+    for (unsigned channel = 0; channel < CL_VSU_IDLE_CHANNELS; ++channel) {
+        const uint32_t base = 0x01000440 + 0x40u * channel;
+        assert(cl_devices_write(d, base, 1, 0x11u * (channel + 1u)));
+        d->vsu.channel_lrv[channel] = 0xa5;
+        assert(!cl_devices_write(d, base + 4u, 1, 0x01));
+        assert(d->vsu.channel_lrv[channel] == 0xa5);
+        assert(cl_devices_write(d, base + 4u, 1, 0x00));
+        assert(d->vsu.channel_lrv[channel] == 0);
+        d->vsu.channel_lrv[channel] = 0xa5;
+    }
+    for (unsigned channel = 0; channel < CL_VSU_IDLE_CHANNELS; ++channel) {
+        assert(d->vsu.channel_int[channel] == 0x11u * (channel + 1u));
+        assert(!cl_devices_write(d, 0x01000440 + 0x40u * channel, 1, 0x80));
+        assert(d->vsu.channel_int[channel] == 0x11u * (channel + 1u));
+    }
+    cl_reset(m);
+    for (unsigned channel = 0; channel < CL_VSU_IDLE_CHANNELS; ++channel)
+        assert(d->vsu.channel_int[channel] == 0 && d->vsu.channel_lrv[channel] == 0);
+    return true;
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -902,12 +1064,12 @@ int main(void)
     check_latch();
     if (!check_world_store(&m, rom) || !check_character_store(&m, rom) ||
         !check_drawing_reset(&m, rom) || !check_column_store(&m, rom) ||
-        !check_bus_rules(&m, rom))
+        !check_bus_rules(&m, rom) || !check_idle_registers(&m, rom))
         return 1;
     check_rest(&m);
     if (!check_gplt0(&m) || !check_gplt1(&m) || !check_boot_registers(&m, rom))
         return 1;
     check_boot_register_masks(&m.devices);
-    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register, column table and ROM write and direct VRAM witnesses passed");
+    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register, column table, ROM write and direct VRAM and idle link, timer and VSU witnesses passed");
     return 0;
 }

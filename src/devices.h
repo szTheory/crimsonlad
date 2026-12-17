@@ -16,6 +16,7 @@
 #define CL_AUDIO_CAPACITY 2048u
 #define CL_VIP_WORLD_WORDS (32u * 16u)
 #define CL_VIP_COLUMN_WORDS 512u /* Both eyes, 256 entries each. */
+#define CL_VSU_IDLE_CHANNELS 5u /* Channels 2 to 6, which make no sound yet. */
 
 enum {
     CL_PAD_A = 0x0004, CL_PAD_B = 0x0008,
@@ -75,12 +76,15 @@ typedef struct {
     size_t first;
     size_t count;
     int16_t samples[CL_AUDIO_CAPACITY * 2u];
+    uint8_t channel_int[CL_VSU_IDLE_CHANNELS]; /* Index 0 is channel 2. */
+    uint8_t channel_lrv[CL_VSU_IDLE_CHANNELS];
 } cl_vsu;
 
 typedef struct {
     cl_vip vip;
     cl_pad pad;
     cl_vsu vsu;
+    bool link_pending; /* An external-clock transfer that never completes. */
 } cl_devices;
 
 void cl_devices_advance(cl_devices *devices, uint32_t clocks);
