@@ -7,7 +7,8 @@
 #include <stdint.h>
 
 #define CL_CLOCK_HZ UINT32_C(20000000)
-#define CL_FRAME_CLOCKS UINT32_C(397824)
+/* Sourced: one display frame is 20 ms, 50 Hz. */
+#define CL_FRAME_CLOCKS UINT32_C(400000)
 #define CL_AUDIO_RATE UINT32_C(48000)
 #define CL_PAD_READ_CLOCKS UINT32_C(10240)
 #define CL_WIDTH 384u
@@ -53,6 +54,7 @@ typedef struct {
     uint64_t frame_number;
     uint64_t game_number;
     uint64_t last_game_frame;
+    bool display_latched; /* DISP and SYNCE at the last frame boundary. */
 } cl_vip;
 
 typedef struct {

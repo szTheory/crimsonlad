@@ -33,6 +33,12 @@ enum {
     VIP_FRAME_START = 0x0010,
     VIP_DISPLAY = 0x0002,
     VIP_SYNC = 0x0200,
+    VIP_CONTROL_FIELDS = 0x0702, /* LOCK, SYNCE, RE and DISP are stored. */
+    VIP_DISPLAY_RESET = 0x0001,
+    VIP_DISPLAY_INTERRUPTS = 0x801f, /* TIMEERR, frame, game, eye ends and SCANERR. */
+    VIP_SCAN_READY = 0x0040,
+    VIP_FRAME_CLOCK = 0x0080,
+    VIP_EYE_BUSY_SHIFT = 2, /* L0BSY, then R0BSY, for framebuffer 0. */
     LINK_CONTROL = 0x02000000,
     LINK_AUXILIARY = 0x02000004,
     LINK_SEND = 0x02000008,
@@ -51,6 +57,21 @@ enum {
     VSU_CHANNEL_STRIDE = 0x40,
     VSU_IDLE_END = VSU_IDLE_BASE + CL_VSU_IDLE_CHANNELS * VSU_CHANNEL_STRIDE,
     VSU_OUTPUT_ENABLE = 0x80
+};
+
+/* Display timeline in guest clocks from the frame boundary. The frame period
+   is CL_FRAME_CLOCKS. Tests check the order of these states, not the edges. */
+enum {
+    /* Chosen: the first boundary, and with it SCANRDY, comes one whole frame
+       after reset. SCANRDY then stays set. */
+    VIP_FIRST_READY_FRAME = 1,
+    VIP_FCLK_HIGH_END = 200000,   /* Sourced, nominal: FCLK is high for 10 ms. */
+    VIP_LEFT_BUSY_START = 60000,  /* Sourced, nominal: 3 ms; the edge is chosen. */
+    VIP_LEFT_BUSY_END = 160000,   /* Sourced, nominal: 8 ms; the edge is chosen. */
+    VIP_RIGHT_BUSY_START = 260000, /* Sourced, nominal: 13 ms; the edge is chosen. */
+    VIP_RIGHT_BUSY_END = 360000   /* Sourced, nominal: 18 ms; the edge is chosen. */
+    /* Sourced: DISP and SYNCE take effect at the next boundary, so they are
+       latched there. Chosen: DPSTTS reads a new control value at once. */
 };
 
 /* Framebuffer and character data take aligned byte, halfword and word access.
@@ -113,12 +134,31 @@ static uint32_t read_bytes(const uint8_t *data, unsigned width)
     return value;
 }
 
+/* Status is computed from the frame position when it is read. */
+static uint16_t display_status(const cl_vip *vip)
+{
+    uint16_t status = vip->control;
+    if (vip->frame_number < VIP_FIRST_READY_FRAME)
+        return status;
+    status |= VIP_SCAN_READY;
+    if (vip->frame_clock < VIP_FCLK_HIGH_END)
+        status |= VIP_FRAME_CLOCK;
+    if (!vip->display_latched)
+        return status;
+    if (vip->frame_clock >= VIP_LEFT_BUSY_START && vip->frame_clock < VIP_LEFT_BUSY_END)
+        status |= (uint16_t)(1u << (VIP_EYE_BUSY_SHIFT + CL_EYE_LEFT));
+    else if (vip->frame_clock >= VIP_RIGHT_BUSY_START && vip->frame_clock < VIP_RIGHT_BUSY_END)
+        status |= (uint16_t)(1u << (VIP_EYE_BUSY_SHIFT + CL_EYE_RIGHT));
+    return status;
+}
+
 static bool vip_register(const cl_vip *vip, uint32_t address, uint16_t *value)
 {
     switch (address) {
     case VIP_PENDING: *value = vip->pending; return true;
     case VIP_ENABLE: *value = vip->enable; return true;
-    case VIP_STATUS: case VIP_CONTROL: *value = vip->control; return true;
+    case VIP_STATUS: *value = display_status(vip); return true;
+    case VIP_CONTROL: *value = vip->control; return true;
     case VIP_REPEAT: *value = vip->repeats; return true;
     default:
         if (address < VIP_BRIGHT_A || address > VIP_BRIGHT_C)
@@ -155,7 +195,15 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
     switch (address) {
     case VIP_CLEAR: vip->pending &= (uint16_t)~value; return true;
     case VIP_ENABLE: vip->enable = (uint16_t)value; return true;
-    case VIP_CONTROL: vip->control = (uint16_t)(value & (VIP_DISPLAY | VIP_SYNC)); return true;
+    case VIP_CONTROL:
+        /* Guests write status bits back with their changes, so bits without a
+           stored meaning are ignored. The reset strobe leaves SCANRDY set. */
+        vip->control = (uint16_t)(value & VIP_CONTROL_FIELDS);
+        if ((value & VIP_DISPLAY_RESET) != 0) {
+            vip->enable &= (uint16_t)~VIP_DISPLAY_INTERRUPTS;
+            vip->pending &= (uint16_t)~VIP_DISPLAY_INTERRUPTS;
+        }
+        return true;
     case VIP_REST: vip->rest_duration = (uint8_t)value; return true;
     case VIP_REPEAT: vip->repeats = (uint8_t)(value & 15u); return true;
     case VIP_DRAW_CONTROL:
@@ -178,10 +226,7 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
 static void vip_frame(cl_vip *vip)
 {
     ++vip->frame_number;
-    if ((vip->control & (VIP_SYNC | VIP_DISPLAY)) != (VIP_SYNC | VIP_DISPLAY)) {
-        memset(vip->eye, 0, sizeof(vip->eye));
-        return;
-    }
+    /* Frame and game starts run whether or not the display is enabled. */
     vip->pending |= VIP_FRAME_START;
     if (vip->repeat_count >= vip->repeats) {
         vip->repeat_count = 0;
@@ -190,6 +235,13 @@ static void vip_frame(cl_vip *vip)
         vip->last_game_frame = vip->frame_number;
     } else {
         ++vip->repeat_count;
+    }
+
+    vip->display_latched =
+        (vip->control & (VIP_SYNC | VIP_DISPLAY)) == (VIP_SYNC | VIP_DISPLAY);
+    if (!vip->display_latched) {
+        memset(vip->eye, 0, sizeof(vip->eye));
+        return;
     }
 
     /* Direct framebuffer path with drawing disabled. The two bank-zero

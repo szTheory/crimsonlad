@@ -2,6 +2,7 @@
 #include "diagnostic.h"
 #include "libretro.h"
 #include "shr-witness.h"
+#include "witness-cart.h"
 
 #include <assert.h>
 #include <signal.h>
@@ -19,6 +20,7 @@ static uint32_t locator;
 static uint32_t left_cell;
 static uint32_t right_cell;
 static uint32_t shr_marker[4];
+static uint32_t witness_cells[CL_WITNESS_CELLS];
 
 static bool host_environment(unsigned command, void *data)
 {
@@ -48,6 +50,14 @@ static void host_shr_video(const void *data, unsigned width, unsigned height, si
     assert(data != NULL && width == 384 && height == 224 && pitch == 384 * sizeof(uint32_t));
     for (unsigned i = 0; i < sizeof(shr_marker) / sizeof(shr_marker[0]); ++i)
         shr_marker[i] = pixel(data, pitch, CL_SHR_MARKER_X, CL_SHR_MARKER_Y + i);
+    ++video_frames;
+}
+
+static void host_witness_video(const void *data, unsigned width, unsigned height, size_t pitch)
+{
+    assert(data != NULL && width == 384 && height == 224 && pitch == 384 * sizeof(uint32_t));
+    for (unsigned i = 0; i < CL_WITNESS_CELLS; ++i)
+        witness_cells[i] = pixel(data, pitch, CL_WITNESS_CELL_X(i) + 2, CL_WITNESS_CELL_Y + 2);
     ++video_frames;
 }
 
@@ -83,11 +93,40 @@ static void run_pair(void)
     retro_run();
 }
 
+/* Run an authored cartridge long enough for every bounded guest wait, then
+ * return the result cells of its last picture. */
+static void run_witness(cl_witness_kind kind, cl_witness_variant variant,
+                        uint32_t cells[static CL_WITNESS_CELLS])
+{
+    uint8_t rom[CL_WITNESS_SIZE];
+    assert(cl_make_witness(rom, kind, variant));
+    const struct retro_game_info game = { .data = rom, .size = sizeof(rom) };
+    retro_set_video_refresh(host_witness_video);
+    assert(retro_load_game(&game));
+    const unsigned first = video_frames;
+    for (unsigned i = 0; i < 40; ++i)
+        retro_run();
+    assert(video_frames == first + 40);
+    memcpy(cells, witness_cells, sizeof(witness_cells));
+    retro_unload_game();
+}
+
+static void check_status_witness(void)
+{
+    uint32_t cells[CL_WITNESS_CELLS];
+    run_witness(CL_WITNESS_STATUS, CL_WITNESS_POSITIVE, cells);
+    assert(cells[0] == 0xff2020 && cells[1] == 0xff2020 && cells[2] == 0xff2020);
+    /* A display that never reports busy: the bounded wait shows a fail cell. */
+    run_witness(CL_WITNESS_STATUS, CL_WITNESS_DISPLAY_OFF, cells);
+    assert(cells[0] == 0xff2020 && cells[1] == 0xff2020 && cells[2] == 0x580000);
+    puts("Libretro status witness passed");
+}
+
 int main(int argc, char **argv)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
         return 1;
-    alarm(15);
+    alarm(60);
     uint8_t cart[CL_DIAGNOSTIC_SIZE];
     if (argc == 2) {
         FILE *file = fopen(argv[1], "rb");
@@ -113,14 +152,14 @@ int main(int argc, char **argv)
     retro_get_system_av_info(&av);
     assert(strcmp(info.library_name, "CrimsonLad") == 0);
     assert(!info.need_fullpath && strcmp(info.valid_extensions, "vb|vboy") == 0);
-    assert(av.timing.fps > 50.2 && av.timing.fps < 50.3 && av.timing.sample_rate == 48000);
+    assert(av.timing.fps == 50.0 && av.timing.sample_rate == 48000);
     struct retro_game_info game = { .data = cart, .size = sizeof(cart) };
     assert(retro_load_game(&game));
     memset(cart, 0, sizeof(cart)); /* The frontend is free to reclaim its buffer. */
     run_pair();
     assert(locator == 0xff2020 && left_cell == 0x580000 && right_cell == 0x580000);
     assert(nonzero_frames == 0 && video_frames == 2 && input_polls == 2);
-    assert(audio_frames == 1909);
+    assert(audio_frames == 1920);
 
     game.size = 16;
     assert(!retro_load_game(&game));
@@ -154,7 +193,9 @@ int main(int argc, char **argv)
     assert(video_frames == previous_frames + 2);
     assert(memcmp(shr_marker, expected, sizeof(expected)) == 0);
     retro_unload_game();
-    retro_deinit();
     puts("Libretro immediate SHR guest pass marker observed");
+
+    check_status_witness();
+    retro_deinit();
     return 0;
 }

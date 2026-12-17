@@ -84,7 +84,8 @@ run_tests() {
     "$scratch/cpu"
     "$compiler" "$@" src/machine.c src/devices.c fixtures/diagnostic.c tests/devices.c -o "$scratch/devices"
     "$scratch/devices"
-    "$compiler" "$@" src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tests/libretro.c -o "$scratch/libretro"
+    "$compiler" "$@" src/machine.c src/devices.c src/libretro.c \
+        fixtures/diagnostic.c fixtures/witness-cart.c tests/libretro.c -o "$scratch/libretro"
     "$scratch/libretro"
     "$compiler" "$@" src/machine.c src/devices.c tools/replay.c -o "$scratch/replay"
     "$compiler" "$@" fixtures/diagnostic.c tools/make-diagnostic.c -o "$scratch/make-diagnostic"
@@ -122,7 +123,8 @@ expect_report heap heap-buffer-overflow
 expect_report overflow 'signed integer overflow'
 printf '%s\n' 'Sanitizer canaries failed as required'
 
-for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tools/replay.c; do
+for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c \
+    fixtures/witness-cart.c tools/replay.c; do
     case $analyzer in
         clang) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
                    "$source" -o "$scratch/analysis.plist" ;;

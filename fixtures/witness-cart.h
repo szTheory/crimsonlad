@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#ifndef CRIMSONLAD_WITNESS_CART_H
+#define CRIMSONLAD_WITNESS_CART_H
+
+/* No project headers: the installed probe compiles this without -Isrc. */
+#include <stdbool.h>
+#include <stdint.h>
+
+#define CL_WITNESS_SIZE 8192u
+
+/* Result cell i is a square of this many pixels in the left eye. A set check
+ * is drawn at full intensity and a clear one at the lowest lit intensity. */
+#define CL_WITNESS_CELL_SIZE 8u
+#define CL_WITNESS_CELL_X(i) (16u + 24u * (i))
+#define CL_WITNESS_CELL_Y 16u
+#define CL_WITNESS_CELLS 8u
+
+/* Iterations of one guest wait before it gives up and shows the results. */
+#define CL_WITNESS_WAIT_BOUND 100000u
+
+typedef enum {
+    CL_WITNESS_STATUS /* Cells: scanner ready, frame clock, left then right. */
+} cl_witness_kind;
+
+typedef enum {
+    CL_WITNESS_POSITIVE,
+    CL_WITNESS_DISPLAY_OFF /* Sync enabled with the display disabled. */
+} cl_witness_variant;
+
+/* Emit an original raw V810 cartridge with a reset vector. Returns false for
+ * an unsupported pair or when the program does not fit. */
+bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
+                     cl_witness_variant variant);
+
+#endif
