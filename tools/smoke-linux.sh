@@ -70,6 +70,9 @@ DISPLAY=":$(cat "$scratch/display")"
 export DISPLAY
 export XDG_RUNTIME_DIR="$scratch/runtime"
 export SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software
+# SDL writes what the frontend plays to this file instead of a sound device.
+export SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE="$scratch/audio.raw"
+export SMOKE_AUDIO_CAPTURE="$SDL_DISKAUDIOFILE"
 
 cat > "$scratch/retroarch.cfg" <<'CONFIG'
 video_driver = "sdl2"
@@ -82,7 +85,9 @@ input_driver = "sdl2"
 input_player1_up = "up"
 input_exit_emulator = "escape"
 quit_press_twice = "false"
-audio_enable = "false"
+audio_enable = "true"
+audio_driver = "sdl2"
+audio_enable_menu = "false"
 config_save_on_exit = "false"
 auto_overrides_enable = "false"
 auto_remaps_enable = "false"
