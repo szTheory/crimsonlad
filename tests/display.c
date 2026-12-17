@@ -200,6 +200,15 @@ static void check_until_event(cl_devices *d)
         d->vip.frame_clock = rows[i].at;
         assert(cl_devices_until_event(d) == rows[i].until);
     }
+    /* A drawing in progress adds its end as an event. */
+    static const struct { uint32_t at, until; } drawing[] = {
+        {0, 56000}, {55999, 1}, {56000, 104000}
+    };
+    d->vip.drawing = true;
+    for (size_t i = 0; i < sizeof(drawing) / sizeof(drawing[0]); ++i) {
+        d->vip.frame_clock = drawing[i].at;
+        assert(cl_devices_until_event(d) == drawing[i].until);
+    }
 }
 
 typedef struct {
@@ -268,10 +277,15 @@ static void finish(program *p)
     p->rom[ROM_SIZE - 13u] = (uint8_t)(distance >> 8);
 }
 
-/* Enable the display, then log every changed DPSTTS status to WRAM. */
-static void status_logger(program *p)
+/* Enable the display, then log every changed DPSTTS status to WRAM. With
+ * draw, also clear a new picture to BKCOL 2 every display frame. */
+static void status_logger(program *p, bool draw)
 {
     begin(p);
+    if (draw) {
+        store(p, 2, VIP_BACKGROUND - VIP_PENDING);
+        store(p, XPEN, VIP_DRAW_CONTROL - VIP_PENDING);
+    }
     store(p, 0x0202, VIP_CONTROL - VIP_PENDING);
     long_op(p, STORE_HALF, 0, VALUE, 0); /* Something to publish. */
     long_op(p, MOVEA, 0, LAST, 0xffff);
@@ -313,20 +327,73 @@ static cl_run_result run_split(cl_machine *m, uint32_t clocks)
     return result;
 }
 
-static bool same_observations(const cl_machine *a, const cl_machine *b)
+static bool same_cpu(const cl_cpu *a, const cl_cpu *b)
 {
-    return memcmp(a->wram, b->wram, sizeof(a->wram)) == 0 &&
-           a->devices.vip.pending == b->devices.vip.pending &&
-           a->clock == b->clock &&
-           a->devices.vip.frame_number == b->devices.vip.frame_number &&
-           a->devices.vip.game_number == b->devices.vip.game_number &&
-           memcmp(a->devices.vip.eye, b->devices.vip.eye, sizeof(a->devices.vip.eye)) == 0;
+    return memcmp(a->regs, b->regs, sizeof(a->regs)) == 0 && a->pc == b->pc &&
+           a->psw == b->psw && a->instruction == b->instruction &&
+           a->operand == b->operand && a->cycles_left == b->cycles_left &&
+           a->halted == b->halted;
 }
 
-static void check_split(cl_machine *whole, cl_machine *split)
+static bool same_drawing(const cl_vip *a, const cl_vip *b)
+{
+    return memcmp(a->vram, b->vram, sizeof(a->vram)) == 0 &&
+           memcmp(a->eye, b->eye, sizeof(a->eye)) == 0 &&
+           a->frame_clock == b->frame_clock && a->draw_enabled == b->draw_enabled &&
+           a->drawing == b->drawing && a->drawn == b->drawn &&
+           a->shown == b->shown && a->target == b->target &&
+           a->eye_buffer == b->eye_buffer &&
+           a->eye_from_drawing == b->eye_from_drawing &&
+           a->clear_color == b->clear_color;
+}
+
+static bool same_observations(const cl_machine *a, const cl_machine *b)
+{
+    return same_cpu(&a->cpu, &b->cpu) &&
+           same_drawing(&a->devices.vip, &b->devices.vip) &&
+           memcmp(a->wram, b->wram, sizeof(a->wram)) == 0 &&
+           a->devices.vip.pending == b->devices.vip.pending &&
+           a->clock == b->clock && a->stop == b->stop &&
+           a->devices.vip.frame_number == b->devices.vip.frame_number &&
+           a->devices.vip.game_number == b->devices.vip.game_number;
+}
+
+/* A comparison that accepted one changed field would prove nothing. */
+static void check_comparison(const cl_machine *whole, cl_machine *split)
+{
+    uint8_t *const bytes[] = {
+        &split->wram[2], &split->devices.vip.vram[LEFT_FB1],
+        &split->devices.vip.shown, &split->devices.vip.target
+    };
+    for (size_t i = 0; i < sizeof(bytes) / sizeof(bytes[0]); ++i) {
+        *bytes[i] ^= 1u;
+        assert(!same_observations(whole, split));
+        *bytes[i] ^= 1u;
+    }
+    uint32_t *const words[] = {
+        &split->cpu.pc, &split->cpu.psw, &split->cpu.regs[NOW]
+    };
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        *words[i] ^= 2u;
+        assert(!same_observations(whole, split));
+        *words[i] ^= 2u;
+    }
+    bool *const flags[] = {
+        &split->devices.vip.drawing, &split->devices.vip.drawn
+    };
+    for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i) {
+        *flags[i] = !*flags[i];
+        assert(!same_observations(whole, split));
+        *flags[i] = !*flags[i];
+    }
+    assert(same_observations(whole, split));
+}
+
+/* Each run ends 1,234 clocks into the fifth display frame. */
+static void check_split(cl_machine *whole, cl_machine *split, bool draw)
 {
     program p;
-    status_logger(&p);
+    status_logger(&p, draw);
     const uint32_t clocks = 4u * CL_FRAME_CLOCKS + 1234u;
     load(whole, &p);
     load(split, &p);
@@ -335,19 +402,27 @@ static void check_split(cl_machine *whole, cl_machine *split)
     assert(same_observations(whole, split));
 
     /* The log holds the initial zero and the cycle for each later frame. */
-    unsigned left = 0;
-    unsigned right = 0;
+    unsigned left[2] = {0};
+    unsigned right[2] = {0};
     for (unsigned i = 0; i < LOG_WORDS; ++i) {
         const unsigned word = whole->wram[2u * i] | (unsigned)whole->wram[2u * i + 1u] << 8;
-        left += (word & ANY_BUSY) == LEFT0;
-        right += (word & ANY_BUSY) == RIGHT0;
+        for (unsigned buffer = 0; buffer < 2; ++buffer) {
+            left[buffer] += (word & ANY_BUSY) == LEFT0 << (2u * buffer);
+            right[buffer] += (word & ANY_BUSY) == RIGHT0 << (2u * buffer);
+        }
     }
-    assert(left == 3 && right == 3);
+    /* Drawing swaps the shown buffer at every later game frame. */
+    assert(left[0] == (draw ? 2u : 3u) && left[1] == (draw ? 1u : 0u));
+    assert(right[0] == left[0] && right[1] == left[1]);
     assert(cl_eye_pixel(&whole->devices.vip, CL_EYE_LEFT, 0, 0) == 2);
+    /* Three drawings ended and three swaps followed; a fourth is in progress. */
+    const cl_vip *vip = &whole->devices.vip;
+    assert(vip->drawing == draw && !vip->drawn);
+    assert(vip->shown == (draw ? 1u : 0u));
+    assert(((vip->pending & XPEND) != 0) == draw);
+    assert(vip->vram[LEFT_FB0 + 2u] == (draw ? 0xaau : 0u));
 
-    /* A comparison that accepted one changed log word would prove nothing. */
-    split->wram[2] ^= 1u;
-    assert(!same_observations(whole, split));
+    check_comparison(whole, split);
 }
 
 /* LDSR a whole 32-bit value into PSW. Returns the LDSR's offset. */
@@ -720,7 +795,8 @@ int main(void)
     check_starts(&first.devices, 2);
     check_eye_ends(&first.devices);
     check_until_event(&first.devices);
-    check_split(&first, &second);
+    check_split(&first, &second, false);
+    check_split(&first, &second, true);
     puts("Display status order and event checks passed");
     check_interrupt_rows(&first);
     check_interrupt_stop(&first, &second);
