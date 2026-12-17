@@ -2,6 +2,7 @@
 """Observe a real RetroArch X11 window on a task-owned virtual display."""
 
 import ctypes as c
+import os
 import subprocess
 import time
 
@@ -29,7 +30,19 @@ def locate_window():
     return None
 
 
+def captured(path, start=0, length=-1):
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            return handle.read(length)
+    except FileNotFoundError:
+        return b""
+
+
 def main():
+    capture = os.environ.get("SMOKE_AUDIO_CAPTURE")
+    if not capture:
+        raise RuntimeError("SMOKE_AUDIO_CAPTURE is not set")
     x11 = c.CDLL("libX11.so.6")
     x11.XOpenDisplay.argtypes = [c.c_char_p]
     x11.XOpenDisplay.restype = c.c_void_p
@@ -68,10 +81,20 @@ def main():
 
         wait_for(lambda: red(72, 56) >= 210 and 55 <= red(60, 153) <= 120,
                  "authored locator and idle cell did not render")
+        idle_length = wait_for(lambda: len(captured(capture)),
+                               "frontend audio capture stayed empty")
+        idle = captured(capture, 0, idle_length)
+        if any(idle):
+            nonzero = [index for index, value in enumerate(idle) if value]
+            print(f"Idle audio: {len(nonzero)} of {idle_length} bytes are non-zero, "
+                  f"first at {nonzero[0]}")
+            raise RuntimeError("idle audio was not silent")
         xdo("windowfocus", window)
         xdo("keydown", "Up")
         try:
             wait_for(lambda: red(60, 153) >= 210, "left D-pad cell did not brighten")
+            wait_for(lambda: any(captured(capture, idle_length)),
+                     "held key produced no audio")
         finally:
             xdo("keyup", "Up")
         wait_for(lambda: 55 <= red(60, 153) <= 120, "left D-pad cell did not return to idle")
@@ -82,6 +105,7 @@ def main():
         finally:
             xdo("keyup", "Escape")
         print("RetroArch rendered the authored locator and the idle, pressed and released input cell.")
+        print("RetroArch audio capture: idle silent, held key audible")
     finally:
         x11.XCloseDisplay(display)
 

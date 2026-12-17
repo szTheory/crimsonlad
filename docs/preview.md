@@ -51,9 +51,10 @@ A separate consumer of the installed module checks the video/input/PCM
 callbacks and two independent pad mappings. The same consumer runs authored
 witness cartridges against the installed module, covering display status,
 the interrupt stop, double and single buffer drawing, and storage and
-instructions. Those cartridges are not part of the package. PCM is checked by
-that consumer and not by the RetroArch run. The included build information
-identifies the source revision and compiler.
+instructions. Those cartridges are not part of the package. The RetroArch run
+also captures the frontend's audio output and requires silence while idle and
+sound while a key is held. Sound was not heard on a real device. The included
+build information identifies the source revision and compiler.
 
 This preview qualifies the bundled diagnostic. Commercial game
 compatibility, save states, physical controllers, optical stereo and Steam
