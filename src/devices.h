@@ -40,8 +40,7 @@ typedef struct {
     uint16_t enable;
     uint8_t brightness[3];
     uint8_t rest_duration;
-    uint8_t gplt0;
-    uint8_t gplt1;
+    uint16_t bg_palette[4]; /* GPLT0 to GPLT3 */
     uint8_t repeats;
     uint8_t repeat_count;
     uint32_t frame_clock;

@@ -300,6 +300,25 @@ static const uint8_t gplt1_cartridge[VIP_WITNESS_ROM_SIZE] = {
     [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
 };
 #undef GPLT_COMPARE
+
+/* Load a register, mask undefined bits, then skip the following HALT on equality. */
+#define BOOT_COMPARE(offset, mask, expected) \
+    WORD(0xc461), WORD(offset), \
+    WORD(0xb463), WORD(mask), \
+    WORD(0x0c60 | (expected)), WORD(0x8404)
+static const uint8_t boot_registers_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0x0005), /* MOVHI 5, r0, r1 */
+    WORD(0xb021), WORD(0xf800), /* ORI f800, r1, r1 (VIP registers) */
+    WORD(0xb040), WORD(0xa51f), /* ORI a51f, r0, r2 (defined bits 1c) */
+    WORD(0xd441), WORD(0x0064), /* ST.H r2, 64[r1] (GPLT2) */
+    WORD(0xb080), WORD(0x001c), /* ORI 1c, r0, r4 */
+    BOOT_COMPARE(0x0064, 0x00fc, 4), WORD(0x6800),
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd481), WORD(0x0000), /* ST.H r4, 0[r1] (pass signature) */
+    WORD(0x6800),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
+};
+#undef BOOT_COMPARE
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
@@ -309,7 +328,7 @@ static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNES
         fprintf(stderr, "VIP %s cartridge refused\n", name);
         return false;
     }
-    const cl_run_result stop = cl_run(m, 200);
+    const cl_run_result stop = cl_run(m, 600);
     if (stop != CL_RUN_BUDGET) {
         fprintf(stderr, "VIP %s witness: %s\n", name, cl_run_result_name(stop));
         return false;
@@ -498,12 +517,22 @@ static bool check_gplt1(cl_machine *m)
     assert(!cl_devices_read(&m->devices, 0x5f862, 1, &value));
     assert(!cl_devices_read(&m->devices, 0x5f862, 4, &value));
     assert(!cl_devices_read(&m->devices, 0x5f863, 2, &value));
-    assert(!cl_devices_read(&m->devices, 0x5f864, 2, &value));
     assert(!cl_devices_write(&m->devices, 0x5f862, 1, 0xff));
     assert(!cl_devices_write(&m->devices, 0x5f862, 4, 0xff));
     assert(!cl_devices_write(&m->devices, 0x5f863, 2, 0xff));
-    assert(!cl_devices_write(&m->devices, 0x5f864, 2, 0xff));
     assert(cl_devices_read(&m->devices, 0x5f862, 2, &value) && (value & 0xfcu) == 0);
+    return true;
+}
+
+static bool check_boot_registers(cl_machine *m)
+{
+    if (!run_vip_cartridge(m, boot_registers_cartridge, "boot register"))
+        return false;
+    if (m->wram[0] != 0x1c || m->wram[1] != 0) {
+        fprintf(stderr, "VIP boot register guest comparison failed at PC=%08" PRIx32
+                        " masked read=%08" PRIx32 "\n", m->cpu.pc - 2u, m->cpu.regs[3]);
+        return false;
+    }
     return true;
 }
 
@@ -522,7 +551,7 @@ int main(void)
         !check_drawing_reset(&m, rom))
         return 1;
     check_rest(&m);
-    if (!check_gplt0(&m) || !check_gplt1(&m))
+    if (!check_gplt0(&m) || !check_gplt1(&m) || !check_boot_registers(&m))
         return 1;
     puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST and GPLT0/GPLT1 witnesses passed");
     return 0;
