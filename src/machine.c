@@ -9,6 +9,10 @@
 #define FLAG_OV UINT32_C(4)
 #define FLAG_CY UINT32_C(8)
 #define SIGN_BIT UINT32_C(0x80000000)
+#define PSW_ID UINT32_C(0x1000)
+#define PSW_EP UINT32_C(0x4000)
+#define PSW_NP UINT32_C(0x8000)
+#define VIP_INTERRUPT_LEVEL 4u
 
 static uint32_t extend_sign(uint32_t value, uint32_t sign)
 {
@@ -128,8 +132,10 @@ static bool load_system_register(cl_cpu *cpu, uint32_t id, uint32_t value)
     switch (id) {
     case 5:
         /* PSW. The address-trap bit is stored as documented although no trap
-           is modelled. Enabled interrupts are only recorded here; pending
-           interrupts are not delivered. */
+           is modelled. No interrupt is delivered: cl_run stops when one would
+           be accepted. Only the VIP can raise one here, since the timer enable
+           is refused, the link never completes and the standard pad cannot
+           raise the key interrupt. */
         cpu->psw = value & UINT32_C(0x000ff3ff);
         return true;
     case 24:
@@ -285,6 +291,16 @@ static void retire_instruction(cl_machine *m)
     cpu->pc = next;
 }
 
+/* The CPU accepts an interrupt when PSW ID, EP and NP are clear and its mask
+   level is not above the source's level. */
+static bool interrupt_pending(const cl_machine *m)
+{
+    const cl_vip *vip = &m->devices.vip;
+    return (vip->pending & vip->enable) != 0 &&
+           (m->cpu.psw & (PSW_ID | PSW_EP | PSW_NP)) == 0 &&
+           ((m->cpu.psw >> 16) & 15u) <= VIP_INTERRUPT_LEVEL;
+}
+
 cl_cart_result cl_validate_cart(const uint8_t *rom, size_t length)
 {
     if (rom == NULL || length < CL_ROM_MIN)
@@ -337,6 +353,9 @@ cl_run_result cl_run(cl_machine *m, uint32_t cycles)
             if (m->cpu.cycles_left == 0)
                 retire_instruction(m);
         }
+        /* Between instructions, and only if nothing else stopped the guest. */
+        if (m->cpu.cycles_left == 0 && m->stop == CL_RUN_BUDGET && interrupt_pending(m))
+            m->stop = CL_RUN_PENDING_INTERRUPT;
     }
     return m->stop;
 }
@@ -358,6 +377,7 @@ const char *cl_run_result_name(cl_run_result result)
     case CL_RUN_NO_CARTRIDGE: return "no cartridge";
     case CL_RUN_UNSUPPORTED_OPCODE: return "unsupported guest opcode";
     case CL_RUN_UNMAPPED_BUS: return "unmapped guest bus access";
+    case CL_RUN_PENDING_INTERRUPT: return "undelivered guest interrupt";
     }
     return "unknown guest result";
 }

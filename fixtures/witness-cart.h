@@ -19,12 +19,14 @@
 #define CL_WITNESS_WAIT_BOUND 100000u
 
 typedef enum {
-    CL_WITNESS_STATUS /* Cells: scanner ready, frame clock, left then right. */
+    CL_WITNESS_STATUS,   /* Cells: scanner ready, frame clock, left then right. */
+    CL_WITNESS_INTERRUPT /* Cells: running, survived two frame starts. */
 } cl_witness_kind;
 
 typedef enum {
     CL_WITNESS_POSITIVE,
-    CL_WITNESS_DISPLAY_OFF /* Sync enabled with the display disabled. */
+    CL_WITNESS_DISPLAY_OFF,     /* Status: sync enabled, display disabled. */
+    CL_WITNESS_INTERRUPTS_OPEN  /* Interrupt: PSW leaves interrupts unmasked. */
 } cl_witness_variant;
 
 /* Emit an original raw V810 cartridge with a reset vector. Returns false for

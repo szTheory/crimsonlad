@@ -22,7 +22,8 @@ typedef enum {
     CL_RUN_BUDGET,
     CL_RUN_NO_CARTRIDGE,
     CL_RUN_UNSUPPORTED_OPCODE,
-    CL_RUN_UNMAPPED_BUS
+    CL_RUN_UNMAPPED_BUS,
+    CL_RUN_PENDING_INTERRUPT
 } cl_run_result;
 
 typedef struct {
@@ -52,7 +53,8 @@ cl_cart_result cl_load(cl_machine *machine, const uint8_t *rom, size_t length);
 void cl_reset(cl_machine *machine);
 /* Advance by up to this many 20 MHz guest cycles. Instructions commit on
  * retirement. A guest fault keeps its instruction PC until reset. HALT leaves
- * the guest clock running. */
+ * the guest clock running. An interrupt the CPU would accept stops the guest
+ * after a retirement or a halted step, with the PC of the next instruction. */
 cl_run_result cl_run(cl_machine *machine, uint32_t cycles);
 const char *cl_cart_result_name(cl_cart_result result);
 const char *cl_run_result_name(cl_run_result result);

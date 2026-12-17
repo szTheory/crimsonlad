@@ -213,9 +213,11 @@ static void branch(program *p, unsigned condition, size_t target)
 
 enum {
     MOV = 0x00, CMP = 0x03, ADD_SHORT = 0x11,
-    MOVEA = 0x28, ANDI = 0x2d, MOVHI = 0x2f,
+    HALT = 0x1a, LDSR = 0x1c,
+    MOVEA = 0x28, ORI = 0x2c, ANDI = 0x2d, MOVHI = 0x2f,
     LOAD_HALF = 0x31, STORE_HALF = 0x35,
     BE = 2, BR = 5,
+    PSW_SYSTEM_REGISTER = 5,
     VIP = 1, WRAM = 2, VALUE = 3, LAST = 4, NOW = 5
 };
 
@@ -327,6 +329,131 @@ static void check_split(cl_machine *whole, cl_machine *split)
     assert(!same_observations(whole, split));
 }
 
+/* LDSR a whole 32-bit value into PSW. Returns the LDSR's offset. */
+static size_t load_psw(program *p, uint32_t psw)
+{
+    long_op(p, MOVHI, 0, VALUE, psw >> 16);
+    long_op(p, ORI, VALUE, VALUE, psw & 0xffffu);
+    const size_t at = p->at;
+    short_op(p, LDSR, PSW_SYSTEM_REGISTER, VALUE);
+    return at;
+}
+
+static void wait_frame_start(program *p)
+{
+    const size_t loop = p->at;
+    long_op(p, LOAD_HALF, VIP, NOW, 0);
+    long_op(p, ANDI, NOW, NOW, 0x0010);
+    branch(p, BE, loop);
+}
+
+static uint32_t guest_address(size_t offset)
+{
+    return CL_RESET_PC + 16u - ROM_SIZE + (uint32_t)offset;
+}
+
+/* Enable INTENB bits and load PSW, then HALT or spin. Returns the offset of
+ * the instruction after that one. */
+static size_t interrupt_guest(program *p, uint32_t psw, uint16_t enable, bool halt)
+{
+    begin(p);
+    store(p, enable, VIP_ENABLE - VIP_PENDING);
+    (void)load_psw(p, psw);
+    const size_t at = p->at;
+    if (halt)
+        short_op(p, HALT, 0, 0);
+    else
+        branch(p, BR, at);
+    finish(p);
+    return at + 2u;
+}
+
+static void check_interrupt_rows(cl_machine *m)
+{
+    /* Each running row differs from a stopping row in one named field. */
+    static const struct {
+        uint32_t psw;
+        uint16_t enable;
+        cl_run_result result;
+    } rows[] = {
+        {0, 0x0010, CL_RUN_PENDING_INTERRUPT},
+        {0x1000, 0x0010, CL_RUN_BUDGET},  /* ID */
+        {0x4000, 0x0010, CL_RUN_BUDGET},  /* EP */
+        {0x8000, 0x0010, CL_RUN_BUDGET},  /* NP */
+        {0x50000, 0x0010, CL_RUN_BUDGET}, /* Level 5 */
+        {0x40000, 0x0010, CL_RUN_PENDING_INTERRUPT}, /* Level 4 */
+        {0, 0x0000, CL_RUN_BUDGET}        /* INTENB clear */
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        program p;
+        (void)interrupt_guest(&p, rows[i].psw, rows[i].enable, true);
+        load(m, &p);
+        assert(cl_run(m, 2u * CL_FRAME_CLOCKS) == rows[i].result);
+        assert(m->clock == (rows[i].result == CL_RUN_BUDGET ? 2u : 1u) *
+                               (uint64_t)CL_FRAME_CLOCKS);
+        assert((m->devices.vip.pending & 0x0010u) != 0);
+    }
+}
+
+static void check_interrupt_stop(cl_machine *whole, cl_machine *split)
+{
+    assert(strcmp(cl_run_result_name(CL_RUN_PENDING_INTERRUPT),
+                  "undelivered guest interrupt") == 0);
+
+    /* From HALT: at the boundary itself. */
+    program p;
+    const size_t after_halt = interrupt_guest(&p, 0, 0x0010, true);
+    load(whole, &p);
+    assert(cl_run(whole, 2u * CL_FRAME_CLOCKS) == CL_RUN_PENDING_INTERRUPT);
+    assert(whole->clock == CL_FRAME_CLOCKS);
+    assert(whole->cpu.pc == guest_address(after_halt));
+    load(split, &p);
+    assert(cl_run(split, CL_FRAME_CLOCKS - 1u) == CL_RUN_BUDGET);
+    assert(cl_run(split, 1) == CL_RUN_PENDING_INTERRUPT);
+    assert(split->clock == whole->clock && split->cpu.pc == whole->cpu.pc);
+    assert(cl_run(split, CL_FRAME_CLOCKS) == CL_RUN_PENDING_INTERRUPT);
+    assert(split->clock == CL_FRAME_CLOCKS && split->devices.vip.frame_clock == 0);
+    cl_reset(split);
+    assert(cl_run(split, 1) == CL_RUN_BUDGET && split->clock == 1);
+
+    /* Spinning: at the first retirement at or after the boundary. */
+    (void)interrupt_guest(&p, 0, 0x0010, false);
+    load(whole, &p);
+    load(split, &p);
+    assert(cl_run(whole, 2u * CL_FRAME_CLOCKS) == CL_RUN_PENDING_INTERRUPT);
+    assert(whole->clock >= CL_FRAME_CLOCKS && whole->clock < CL_FRAME_CLOCKS + 3u);
+    assert(whole->cpu.cycles_left == 0);
+    assert(run_split(split, 2u * CL_FRAME_CLOCKS) == CL_RUN_PENDING_INTERRUPT);
+    assert(split->clock == whole->clock && split->cpu.pc == whole->cpu.pc);
+
+    /* Unmasking with the bit already pending stops at that LDSR. */
+    begin(&p);
+    store(&p, 0x0010, VIP_ENABLE - VIP_PENDING);
+    (void)load_psw(&p, 0x1000);
+    wait_frame_start(&p);
+    const size_t unmask = load_psw(&p, 0);
+    short_op(&p, HALT, 0, 0);
+    finish(&p);
+    load(whole, &p);
+    assert(cl_run(whole, 2u * CL_FRAME_CLOCKS) == CL_RUN_PENDING_INTERRUPT);
+    assert(whole->cpu.pc == guest_address(unmask + 2u) && !whole->cpu.halted);
+    assert(whole->clock > CL_FRAME_CLOCKS && whole->clock < CL_FRAME_CLOCKS + 100u);
+
+    /* So does enabling a source that is already pending. */
+    begin(&p);
+    (void)load_psw(&p, 0);
+    wait_frame_start(&p);
+    long_op(&p, MOVEA, 0, VALUE, 0x0010);
+    const size_t enable = p.at;
+    long_op(&p, STORE_HALF, VIP, VALUE, VIP_ENABLE - VIP_PENDING);
+    short_op(&p, HALT, 0, 0);
+    finish(&p);
+    load(whole, &p);
+    assert(cl_run(whole, 2u * CL_FRAME_CLOCKS) == CL_RUN_PENDING_INTERRUPT);
+    assert(whole->cpu.pc == guest_address(enable + 4u) && !whole->cpu.halted);
+    assert(whole->clock > CL_FRAME_CLOCKS && whole->clock < CL_FRAME_CLOCKS + 100u);
+}
+
 int main(void)
 {
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR)
@@ -343,5 +470,8 @@ int main(void)
     check_until_event(&first.devices);
     check_split(&first, &second);
     puts("Display status order and event checks passed");
+    check_interrupt_rows(&first);
+    check_interrupt_stop(&first, &second);
+    puts("Interrupt stop checks passed");
     return 0;
 }

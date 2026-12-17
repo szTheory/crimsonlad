@@ -6,6 +6,7 @@
 
 #include <assert.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -21,11 +22,33 @@ static uint32_t left_cell;
 static uint32_t right_cell;
 static uint32_t shr_marker[4];
 static uint32_t witness_cells[CL_WITNESS_CELLS];
+static uint32_t witness_image[384u * 224u];
+static unsigned stop_messages;
+static char last_stop[128];
+
+/* Count the core's guest stop messages and keep the last one. */
+static void host_log(enum retro_log_level level, const char *format, ...)
+{
+    char line[sizeof(last_stop)];
+    va_list arguments;
+    va_start(arguments, format);
+    const int length = vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    assert(level <= RETRO_LOG_ERROR && length >= 0);
+    if (strstr(line, " at PC=") != NULL) {
+        memcpy(last_stop, line, sizeof(last_stop));
+        ++stop_messages;
+    }
+}
 
 static bool host_environment(unsigned command, void *data)
 {
     if (command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT)
         return *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
+    if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
+        ((struct retro_log_callback *)data)->log = host_log;
+        return true;
+    }
     return command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS;
 }
 
@@ -58,6 +81,7 @@ static void host_witness_video(const void *data, unsigned width, unsigned height
     assert(data != NULL && width == 384 && height == 224 && pitch == 384 * sizeof(uint32_t));
     for (unsigned i = 0; i < CL_WITNESS_CELLS; ++i)
         witness_cells[i] = pixel(data, pitch, CL_WITNESS_CELL_X(i) + 2, CL_WITNESS_CELL_Y + 2);
+    memcpy(witness_image, data, sizeof(witness_image));
     ++video_frames;
 }
 
@@ -96,7 +120,7 @@ static void run_pair(void)
 /* Run an authored cartridge long enough for every bounded guest wait, then
  * return the result cells of its last picture. */
 static void run_witness(cl_witness_kind kind, cl_witness_variant variant,
-                        uint32_t cells[static CL_WITNESS_CELLS])
+                        unsigned frames, uint32_t cells[static CL_WITNESS_CELLS])
 {
     uint8_t rom[CL_WITNESS_SIZE];
     assert(cl_make_witness(rom, kind, variant));
@@ -104,9 +128,17 @@ static void run_witness(cl_witness_kind kind, cl_witness_variant variant,
     retro_set_video_refresh(host_witness_video);
     assert(retro_load_game(&game));
     const unsigned first = video_frames;
-    for (unsigned i = 0; i < 40; ++i)
+    static uint32_t first_image[384u * 224u];
+    stop_messages = 0;
+    for (unsigned i = 0; i < frames; ++i) {
         retro_run();
-    assert(video_frames == first + 40);
+        if (i == 0)
+            memcpy(first_image, witness_image, sizeof(first_image));
+    }
+    assert(video_frames == first + frames);
+    /* A stopped guest keeps the picture it had when it stopped. */
+    if (stop_messages != 0)
+        assert(memcmp(first_image, witness_image, sizeof(first_image)) == 0);
     memcpy(cells, witness_cells, sizeof(witness_cells));
     retro_unload_game();
 }
@@ -114,12 +146,26 @@ static void run_witness(cl_witness_kind kind, cl_witness_variant variant,
 static void check_status_witness(void)
 {
     uint32_t cells[CL_WITNESS_CELLS];
-    run_witness(CL_WITNESS_STATUS, CL_WITNESS_POSITIVE, cells);
+    run_witness(CL_WITNESS_STATUS, CL_WITNESS_POSITIVE, 40, cells);
     assert(cells[0] == 0xff2020 && cells[1] == 0xff2020 && cells[2] == 0xff2020);
+    assert(stop_messages == 0);
     /* A display that never reports busy: the bounded wait shows a fail cell. */
-    run_witness(CL_WITNESS_STATUS, CL_WITNESS_DISPLAY_OFF, cells);
+    run_witness(CL_WITNESS_STATUS, CL_WITNESS_DISPLAY_OFF, 40, cells);
     assert(cells[0] == 0xff2020 && cells[1] == 0xff2020 && cells[2] == 0x580000);
+    assert(stop_messages == 0);
     puts("Libretro status witness passed");
+}
+
+static void check_interrupt_witness(void)
+{
+    uint32_t cells[CL_WITNESS_CELLS];
+    run_witness(CL_WITNESS_INTERRUPT, CL_WITNESS_POSITIVE, 10, cells);
+    assert(cells[0] == 0xff2020 && cells[1] == 0xff2020 && stop_messages == 0);
+    /* Unmasked: one stop message, and the survived cell is never drawn. */
+    run_witness(CL_WITNESS_INTERRUPT, CL_WITNESS_INTERRUPTS_OPEN, 10, cells);
+    assert(cells[0] == 0xff2020 && cells[1] == 0 && stop_messages == 1);
+    assert(strstr(last_stop, "undelivered guest interrupt at PC=") != NULL);
+    puts("Libretro interrupt witness passed");
 }
 
 int main(int argc, char **argv)
@@ -196,6 +242,7 @@ int main(int argc, char **argv)
     puts("Libretro immediate SHR guest pass marker observed");
 
     check_status_witness();
+    check_interrupt_witness();
     retro_deinit();
     return 0;
 }

@@ -5,19 +5,21 @@
 #include <string.h>
 
 enum {
-    ADD_SHORT = 0x11, HALT = 0x1a,
+    ADD_SHORT = 0x11, HALT = 0x1a, LDSR = 0x1c,
     MOVEA = 0x28, ORI = 0x2c, ANDI = 0x2d, MOVHI = 0x2f,
     LOAD_HALF = 0x31, STORE_HALF = 0x35,
     BE = 2, BNE = 10,
     VIP = 1, RESULT = 4, LEFT0 = 5, LEFT1 = 6, TEMP = 7, COUNT = 8, TEMP2 = 9, INK = 10,
-    MINUS_ONE = 31 /* The five-bit immediate of the short ADD. */
+    MINUS_ONE = 31, /* The five-bit immediate of the short ADD. */
+    PSW = 5         /* The LDSR system register number. */
 };
 
 /* VIP registers, relative to 0x0005f800. */
-enum { DPSTTS = 0x20, DPCTRL = 0x22, XPCTRL = 0x42 };
+enum { INTPND = 0x00, INTENB = 0x02, INTCLR = 0x04, DPSTTS = 0x20, DPCTRL = 0x22, XPCTRL = 0x42 };
 enum {
     FCLK = 0x0080, SCANRDY = 0x0040,
-    ANY_BUSY = 0x003c, LEFT_BUSY = 0x0014, RIGHT_BUSY = 0x0028
+    ANY_BUSY = 0x003c, LEFT_BUSY = 0x0014, RIGHT_BUSY = 0x0028,
+    FRAME_START = 0x0010
 };
 
 #define CODE_END (CL_WITNESS_SIZE - 16u) /* The reset vector follows. */
@@ -206,16 +208,42 @@ static void status_program(emitter *e, cl_witness_variant variant)
     finish(e, 3);
 }
 
+/* A frame start is enabled as an interrupt source. With PSW ID set the guest
+ * keeps running; unmasked, the core stops it and the second cell stays dark. */
+static void interrupt_program(emitter *e, cl_witness_variant variant)
+{
+    register_write(e, DPCTRL, 0x0202);
+    long_op(e, MOVEA, 0, INK, 0xffff);
+    cell(e, LEFT0, CL_WITNESS_CELL_X(0), CL_WITNESS_CELL_Y);
+    register_write(e, INTCLR, 0xffff);
+    register_write(e, INTENB, FRAME_START);
+    constant(e, TEMP, variant == CL_WITNESS_INTERRUPTS_OPEN ? 0 : 0x1000);
+    short_op(e, LDSR, PSW, TEMP);
+    for (unsigned frame = 0; frame < 2; ++frame) {
+        wait_bits(e, INTPND, FRAME_START, true);
+        register_write(e, INTCLR, FRAME_START);
+    }
+    pass(e, 0);
+    pass(e, 1);
+
+    finish(e, 2);
+}
+
 bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
                      cl_witness_variant variant)
 {
-    if (kind != CL_WITNESS_STATUS ||
-        (variant != CL_WITNESS_POSITIVE && variant != CL_WITNESS_DISPLAY_OFF))
+    const cl_witness_variant control =
+        kind == CL_WITNESS_STATUS ? CL_WITNESS_DISPLAY_OFF : CL_WITNESS_INTERRUPTS_OPEN;
+    if ((kind != CL_WITNESS_STATUS && kind != CL_WITNESS_INTERRUPT) ||
+        (variant != CL_WITNESS_POSITIVE && variant != control))
         return false;
     memset(rom, 0, CL_WITNESS_SIZE);
     emitter e = { .bytes = rom, .valid = true };
     setup(&e);
-    status_program(&e, variant);
+    if (kind == CL_WITNESS_STATUS)
+        status_program(&e, variant);
+    else
+        interrupt_program(&e, variant);
     write_jump(rom, CODE_END, 0); /* The reset vector enters at offset 0. */
     return e.valid;
 }
