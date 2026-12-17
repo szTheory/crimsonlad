@@ -19,6 +19,8 @@ for test in tests/*.c; do
     name=${test##*/}
     "$compiler" "$@" src/machine.c src/devices.c src/libretro.c fixtures/*.c "$test" \
         -o "$scratch/${name%.c}"
+    # A make-*.c program writes a cartridge and needs arguments: build it only.
+    case $name in make-*) continue ;; esac
     "$scratch/${name%.c}"
     ran=$((ran + 1))
 done
