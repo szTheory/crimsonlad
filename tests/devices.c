@@ -759,7 +759,6 @@ static bool check_drawing_reset(cl_machine *m, uint8_t wrong[static VIP_WITNESS_
     assert(!cl_devices_write(&m->devices, 0x5f842, 1, 1));
     assert(!cl_devices_write(&m->devices, 0x5f842, 4, 1));
     assert(!cl_devices_write(&m->devices, 0x5f843, 2, 1));
-    assert(!cl_devices_write(&m->devices, 0x5f842, 2, 3));
     assert(!cl_devices_read(&m->devices, 0x5f842, 2, &value));
     assert(cl_devices_read(&m->devices, 0x5f800, 2, &value) && value == 0xe01f);
     assert(cl_devices_read(&m->devices, 0x5f802, 2, &value) && value == 0xe01f);
@@ -767,6 +766,9 @@ static bool check_drawing_reset(cl_machine *m, uint8_t wrong[static VIP_WITNESS_
     assert(cl_devices_write(&m->devices, 0x5f842, 2, 0xffff0001));
     assert(cl_devices_read(&m->devices, 0x5f800, 2, &value) && value == 0x001f);
     assert(cl_devices_read(&m->devices, 0x5f802, 2, &value) && value == 0x001f);
+    /* Any halfword is accepted. With the reset strobe set, XPEN stays clear. */
+    assert(cl_devices_write(&m->devices, 0x5f842, 2, 3));
+    assert(cl_devices_read(&m->devices, 0x5f840, 2, &value) && (value & 0x0002u) == 0);
     return true;
 }
 

@@ -5,21 +5,23 @@
 #include <string.h>
 
 enum {
-    ADD_SHORT = 0x11, HALT = 0x1a, LDSR = 0x1c,
+    ADD = 0x01, ADD_SHORT = 0x11, SHL_IMMEDIATE = 0x14, HALT = 0x1a, LDSR = 0x1c,
     MOVEA = 0x28, ORI = 0x2c, ANDI = 0x2d, MOVHI = 0x2f,
     LOAD_HALF = 0x31, STORE_HALF = 0x35,
-    BE = 2, BNE = 10,
+    BE = 2, BR = 5, BNE = 10,
     VIP = 1, RESULT = 4, LEFT0 = 5, LEFT1 = 6, TEMP = 7, COUNT = 8, TEMP2 = 9, INK = 10,
+    SLOT = 11, BASE = 12,
     MINUS_ONE = 31, /* The five-bit immediate of the short ADD. */
     PSW = 5         /* The LDSR system register number. */
 };
 
 /* VIP registers, relative to 0x0005f800. */
-enum { INTPND = 0x00, INTENB = 0x02, INTCLR = 0x04, DPSTTS = 0x20, DPCTRL = 0x22, XPCTRL = 0x42 };
+enum { INTPND = 0x00, INTENB = 0x02, INTCLR = 0x04, DPSTTS = 0x20, DPCTRL = 0x22, XPSTTS = 0x40, XPCTRL = 0x42 };
 enum {
     FCLK = 0x0080, SCANRDY = 0x0040,
     ANY_BUSY = 0x003c, LEFT_BUSY = 0x0014, RIGHT_BUSY = 0x0028,
-    FRAME_START = 0x0010
+    FRAME_START = 0x0010,
+    DRAW_BUSY = 0x000c, DRAW_BUSY_1 = 0x0008
 };
 
 #define CODE_END (CL_WITNESS_SIZE - 16u) /* The reset vector follows. */
@@ -229,21 +231,53 @@ static void interrupt_program(emitter *e, cl_witness_variant variant)
     finish(e, 2);
 }
 
+/* Wait for drawing to name a buffer, then wait for it to end and write one
+ * cell into that buffer. The control writes while drawing is still busy. */
+static void buffers_program(emitter *e, cl_witness_variant variant)
+{
+    const unsigned slot_bytes = (CL_WITNESS_MOVING_X(1) - CL_WITNESS_MOVING_X(0)) * 64u;
+    register_write(e, DPCTRL, 0x0202);
+    register_write(e, XPCTRL, 0x0002);
+    long_op(e, MOVEA, 0, INK, 0xffff);
+    constant(e, SLOT, 0);
+    const size_t loop = e->at;
+    wait_bits(e, XPSTTS, DRAW_BUSY, true);
+    /* Bit 3 names framebuffer 1; shifted, it is that buffer's address. */
+    long_op(e, ANDI, TEMP, BASE, DRAW_BUSY_1);
+    short_op(e, SHL_IMMEDIATE, 12, BASE);
+    short_op(e, ADD, SLOT, BASE);
+    if (variant == CL_WITNESS_EARLY_WRITE)
+        cell(e, BASE, CL_WITNESS_MOVING_X(0), CL_WITNESS_MOVING_Y);
+    wait_bits(e, XPSTTS, DRAW_BUSY, false);
+    if (variant != CL_WITNESS_EARLY_WRITE)
+        cell(e, BASE, CL_WITNESS_MOVING_X(0), CL_WITNESS_MOVING_Y);
+    long_op(e, MOVEA, SLOT, SLOT, slot_bytes);
+    long_op(e, ANDI, SLOT, SLOT, (CL_WITNESS_MOVING_SLOTS - 1u) * slot_bytes);
+    branch(e, loop, BR);
+
+    finish(e, 1); /* Only a wait that gives up comes here. */
+}
+
 bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
                      cl_witness_variant variant)
 {
-    const cl_witness_variant control =
-        kind == CL_WITNESS_STATUS ? CL_WITNESS_DISPLAY_OFF : CL_WITNESS_INTERRUPTS_OPEN;
-    if ((kind != CL_WITNESS_STATUS && kind != CL_WITNESS_INTERRUPT) ||
-        (variant != CL_WITNESS_POSITIVE && variant != control))
+    bool supported = variant == CL_WITNESS_POSITIVE;
+    switch (kind) {
+    case CL_WITNESS_STATUS: supported |= variant == CL_WITNESS_DISPLAY_OFF; break;
+    case CL_WITNESS_INTERRUPT: supported |= variant == CL_WITNESS_INTERRUPTS_OPEN; break;
+    case CL_WITNESS_BUFFERS: supported |= variant == CL_WITNESS_EARLY_WRITE; break;
+    default: supported = false; break;
+    }
+    if (!supported)
         return false;
     memset(rom, 0, CL_WITNESS_SIZE);
     emitter e = { .bytes = rom, .valid = true };
     setup(&e);
-    if (kind == CL_WITNESS_STATUS)
-        status_program(&e, variant);
-    else
-        interrupt_program(&e, variant);
+    switch (kind) {
+    case CL_WITNESS_STATUS: status_program(&e, variant); break;
+    case CL_WITNESS_INTERRUPT: interrupt_program(&e, variant); break;
+    case CL_WITNESS_BUFFERS: buffers_program(&e, variant); break;
+    }
     write_jump(rom, CODE_END, 0); /* The reset vector enters at offset 0. */
     return e.valid;
 }

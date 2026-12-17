@@ -117,6 +117,52 @@ static void run_pair(void)
     retro_run();
 }
 
+static void load_witness(cl_witness_kind kind, cl_witness_variant variant)
+{
+    uint8_t rom[CL_WITNESS_SIZE];
+    assert(cl_make_witness(rom, kind, variant));
+    const struct retro_game_info game = { .data = rom, .size = sizeof(rom) };
+    retro_set_video_refresh(host_witness_video);
+    assert(retro_load_game(&game));
+    stop_messages = 0;
+}
+
+typedef struct {
+    unsigned lit;   /* Non-black pixels in the whole picture. */
+    uint32_t color; /* Their one colour. */
+    unsigned slots; /* The cell slots that hold any of them. */
+} picture;
+
+/* Run one frame and look at every pixel. Anything lit outside the row of cell
+ * slots at y, or in a second colour, fails. */
+static picture run_cells(unsigned y)
+{
+    retro_run();
+    picture result = {0};
+    for (unsigned i = 0; i < 384u * 224u; ++i) {
+        const uint32_t color = witness_image[i];
+        if (color == 0)
+            continue;
+        assert(result.lit == 0 || color == result.color);
+        result.color = color;
+        ++result.lit;
+        const unsigned x = i % 384u - CL_WITNESS_MOVING_X(0);
+        const unsigned pitch = CL_WITNESS_MOVING_X(1) - CL_WITNESS_MOVING_X(0);
+        assert(i % 384u >= CL_WITNESS_MOVING_X(0) && x % pitch < CL_WITNESS_CELL_SIZE);
+        assert(x / pitch < CL_WITNESS_MOVING_SLOTS);
+        assert(i / 384u >= y && i / 384u < y + CL_WITNESS_CELL_SIZE);
+        result.slots |= 1u << (x / pitch);
+    }
+    return result;
+}
+
+/* The slots one step further along. */
+static unsigned next_slots(unsigned slots)
+{
+    return ((slots << 1) | (slots >> (CL_WITNESS_MOVING_SLOTS - 1u))) &
+           ((1u << CL_WITNESS_MOVING_SLOTS) - 1u);
+}
+
 /* Run an authored cartridge long enough for every bounded guest wait, then
  * return the result cells of its last picture. */
 static void run_witness(cl_witness_kind kind, cl_witness_variant variant,
@@ -166,6 +212,33 @@ static void check_interrupt_witness(void)
     assert(cells[0] == 0xff2020 && cells[1] == 0 && stop_messages == 1);
     assert(strstr(last_stop, "undelivered guest interrupt at PC=") != NULL);
     puts("Libretro interrupt witness passed");
+}
+
+/* Raw output: after warm-up every frame holds exactly one cell, one slot on. */
+static void check_double_buffer(void)
+{
+    load_witness(CL_WITNESS_BUFFERS, CL_WITNESS_POSITIVE);
+    for (unsigned i = 0; i < 4; ++i)
+        retro_run();
+    unsigned previous = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        const picture seen = run_cells(CL_WITNESS_MOVING_Y);
+        assert(seen.lit == 64 && seen.color == 0xff2020);
+        assert((seen.slots & (seen.slots - 1u)) == 0);
+        assert(i == 0 || seen.slots == next_slots(previous));
+        previous = seen.slots;
+    }
+    assert(stop_messages == 0);
+    retro_unload_game();
+    /* A cell written while drawing is busy is cleared before it is shown. */
+    load_witness(CL_WITNESS_BUFFERS, CL_WITNESS_EARLY_WRITE);
+    for (unsigned i = 0; i < 4; ++i)
+        retro_run();
+    for (unsigned i = 0; i < 16; ++i)
+        assert(run_cells(CL_WITNESS_MOVING_Y).lit == 0);
+    assert(stop_messages == 0);
+    retro_unload_game();
+    puts("Libretro double-buffer witness passed");
 }
 
 int main(int argc, char **argv)
@@ -243,6 +316,7 @@ int main(int argc, char **argv)
 
     check_status_witness();
     check_interrupt_witness();
+    check_double_buffer();
     retro_deinit();
     return 0;
 }

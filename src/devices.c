@@ -19,8 +19,15 @@ enum {
     VIP_BRIGHT_C = 0x5f828,
     VIP_REST = 0x5f82a,
     VIP_REPEAT = 0x5f82e,
+    VIP_DRAW_STATUS = 0x5f840,
     VIP_DRAW_CONTROL = 0x5f842,
     VIP_DRAW_RESET = 0x0001,
+    VIP_DRAW_ENABLE = 0x0002, /* XPEN, in both drawing registers. */
+    VIP_DRAW_BUSY_SHIFT = 2,  /* F0BSY, then F1BSY. */
+    VIP_DRAW_END_PENDING = 0x4000, /* XPEND */
+    VIP_FRAMEBUFFER_BYTES = 0x8000, /* FB0 to FB1, for each eye. */
+    VIP_RIGHT_BASE = 0x10000,
+    VIP_DRAWN_COLUMN_BYTES = CL_HEIGHT / 4, /* Of the 64 in a column. */
     VIP_DRAW_INTERRUPTS = 0xe000, /* TIMEERR, XPEND and SBHIT. */
     VIP_OBJECT_GROUPS = 0x5f848,
     VIP_BG_PALETTES = 0x5f860,
@@ -71,7 +78,11 @@ enum {
     VIP_LEFT_BUSY_START = 60000,  /* Sourced, nominal: 3 ms; the edge is chosen. */
     VIP_LEFT_BUSY_END = 160000,   /* Sourced, nominal: 8 ms; the edge is chosen. */
     VIP_RIGHT_BUSY_START = 260000, /* Sourced, nominal: 13 ms; the edge is chosen. */
-    VIP_RIGHT_BUSY_END = 360000   /* Sourced, nominal: 18 ms; the edge is chosen. */
+    VIP_RIGHT_BUSY_END = 360000,  /* Sourced, nominal: 18 ms; the edge is chosen. */
+    /* Sourced, approximate: drawing that only erases takes about 2.8 ms; the
+       edge is chosen. Chosen: drawing starts at the game-frame boundary with
+       framebuffer 1, and the clear takes effect when drawing ends. */
+    VIP_DRAW_END = 56000
     /* Sourced: DISP and SYNCE take effect at the next boundary, so they are
        latched there. Chosen: DPSTTS reads a new control value at once. */
 };
@@ -84,7 +95,7 @@ static bool direct_vram(uint32_t address, unsigned width)
            (address & (width - 1u)) == 0 && address < VIP_VRM_END;
 }
 
-/* CPU halfword access to the world table. This VIP does not perform drawing. */
+/* CPU halfword access to the world table. Drawing does not render it. */
 static bool world_halfword(uint32_t address, unsigned width)
 {
     return width == 2 && (address & 1u) == 0 &&
@@ -148,9 +159,17 @@ static uint16_t display_status(const cl_vip *vip)
     if (!vip->display_latched)
         return status;
     if (vip->frame_clock >= VIP_LEFT_BUSY_START && vip->frame_clock < VIP_LEFT_BUSY_END)
-        status |= (uint16_t)(1u << (VIP_EYE_BUSY_SHIFT + CL_EYE_LEFT));
+        status |= (uint16_t)(1u << (VIP_EYE_BUSY_SHIFT + 2 * vip->shown + CL_EYE_LEFT));
     else if (vip->frame_clock >= VIP_RIGHT_BUSY_START && vip->frame_clock < VIP_RIGHT_BUSY_END)
-        status |= (uint16_t)(1u << (VIP_EYE_BUSY_SHIFT + CL_EYE_RIGHT));
+        status |= (uint16_t)(1u << (VIP_EYE_BUSY_SHIFT + 2 * vip->shown + CL_EYE_RIGHT));
+    return status;
+}
+
+static uint16_t drawing_status(const cl_vip *vip)
+{
+    uint16_t status = vip->draw_enabled ? VIP_DRAW_ENABLE : 0;
+    if (vip->drawing)
+        status |= (uint16_t)(1u << (VIP_DRAW_BUSY_SHIFT + vip->target));
     return status;
 }
 
@@ -162,6 +181,7 @@ static bool vip_register(const cl_vip *vip, uint32_t address, uint16_t *value)
     case VIP_STATUS: *value = display_status(vip); return true;
     case VIP_CONTROL: *value = vip->control; return true;
     case VIP_REPEAT: *value = vip->repeats; return true;
+    case VIP_DRAW_STATUS: *value = drawing_status(vip); return true;
     default:
         if (address < VIP_BRIGHT_A || address > VIP_BRIGHT_C)
             return false;
@@ -209,19 +229,59 @@ static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t va
     case VIP_REST: vip->rest_duration = (uint8_t)value; return true;
     case VIP_REPEAT: vip->repeats = (uint8_t)(value & 15u); return true;
     case VIP_DRAW_CONTROL:
-        /* The drawing unit is idle. Only the reset strobe is modeled. */
-        if ((uint16_t)value == 0)
-            return true;
-        if ((uint16_t)value != VIP_DRAW_RESET)
-            return false;
-        vip->enable &= (uint16_t)~VIP_DRAW_INTERRUPTS;
-        vip->pending &= (uint16_t)~VIP_DRAW_INTERRUPTS;
+        /* Guests write status bits back, so no value is refused. The object
+           compare bits have no effect. */
+        if ((value & VIP_DRAW_RESET) != 0) {
+            vip->draw_enabled = false;
+            vip->enable &= (uint16_t)~VIP_DRAW_INTERRUPTS;
+            vip->pending &= (uint16_t)~VIP_DRAW_INTERRUPTS;
+        } else {
+            vip->draw_enabled = (value & VIP_DRAW_ENABLE) != 0;
+        }
         return true;
     default:
         if (address < VIP_BRIGHT_A || address > VIP_BRIGHT_C)
             return false;
         vip->brightness[(address - VIP_BRIGHT_A) / 2u] = (uint8_t)value;
         return true;
+    }
+}
+
+static void draw_start(cl_vip *vip)
+{
+    vip->target = vip->shown ^ 1u;
+    vip->drawing = true;
+}
+
+/* Only the clear is drawn: every column of both eyes, rows 0 to 223. */
+static void draw_end(cl_vip *vip)
+{
+    const uint8_t fill = (uint8_t)((vip->background_color[0] & VIP_BACKGROUND_FIELDS) * 0x55u);
+    uint8_t *left = vip->vram + vip->target * (size_t)VIP_FRAMEBUFFER_BYTES;
+    for (size_t x = 0; x < CL_WIDTH; ++x) {
+        memset(left + x * 64u, fill, VIP_DRAWN_COLUMN_BYTES);
+        memset(left + VIP_RIGHT_BASE + x * 64u, fill, VIP_DRAWN_COLUMN_BYTES);
+    }
+    vip->drawing = false;
+    vip->drawn = true;
+    vip->pending |= VIP_DRAW_END_PENDING;
+}
+
+/* Chosen: the displayed buffer is copied at the boundary, not scanned during
+   the eye windows. No optics. */
+static void publish(cl_vip *vip)
+{
+    vip->eye_buffer = vip->shown;
+    vip->eye_from_drawing = vip->display_latched && vip->draw_enabled;
+    if (!vip->display_latched) {
+        memset(vip->eye, 0, sizeof(vip->eye));
+        return;
+    }
+    const uint8_t *left = vip->vram + vip->shown * (size_t)VIP_FRAMEBUFFER_BYTES;
+    for (size_t x = 0; x < CL_WIDTH; ++x) {
+        const size_t dest = x * (CL_HEIGHT / 4u);
+        memcpy(vip->eye[CL_EYE_LEFT] + dest, left + x * 64u, CL_HEIGHT / 4u);
+        memcpy(vip->eye[CL_EYE_RIGHT] + dest, left + VIP_RIGHT_BASE + x * 64u, CL_HEIGHT / 4u);
     }
 }
 
@@ -235,24 +295,21 @@ static void vip_frame(cl_vip *vip)
         vip->pending |= VIP_GAME_START;
         ++vip->game_number;
         vip->last_game_frame = vip->frame_number;
+        /* A finished picture is shown first, so drawing takes the other
+           buffer. Without XPEN there is no further swap. */
+        if (vip->drawn) {
+            vip->shown = vip->target;
+            vip->drawn = false;
+        }
+        if (vip->draw_enabled)
+            draw_start(vip);
     } else {
         ++vip->repeat_count;
     }
 
     vip->display_latched =
         (vip->control & (VIP_SYNC | VIP_DISPLAY)) == (VIP_SYNC | VIP_DISPLAY);
-    if (!vip->display_latched) {
-        memset(vip->eye, 0, sizeof(vip->eye));
-        return;
-    }
-
-    /* Direct framebuffer path with drawing disabled. The two bank-zero
-       planes share one publication boundary. No optics or world rendering. */
-    for (unsigned x = 0; x < CL_WIDTH; ++x) {
-        const size_t dest = x * (CL_HEIGHT / 4u);
-        memcpy(vip->eye[CL_EYE_LEFT] + dest, vip->vram + x * 64u, CL_HEIGHT / 4u);
-        memcpy(vip->eye[CL_EYE_RIGHT] + dest, vip->vram + 0x10000u + x * 64u, CL_HEIGHT / 4u);
-    }
+    publish(vip);
 }
 
 uint8_t cl_eye_pixel(const cl_vip *vip, cl_eye eye, unsigned x, unsigned y)
@@ -451,6 +508,8 @@ bool cl_devices_write(cl_devices *d, uint32_t address, unsigned width, uint32_t 
 uint32_t cl_devices_until_event(const cl_devices *d)
 {
     const uint32_t at = d->vip.frame_clock;
+    if (d->vip.drawing && at < VIP_DRAW_END)
+        return VIP_DRAW_END - at;
     if (at < VIP_LEFT_BUSY_END)
         return VIP_LEFT_BUSY_END - at;
     if (at < VIP_RIGHT_BUSY_END)
@@ -458,13 +517,16 @@ uint32_t cl_devices_until_event(const cl_devices *d)
     return CL_FRAME_CLOCKS - at;
 }
 
-/* Status is computed when read. Only pending bits and publication happen at
-   an event, so the caller must not advance past one in a single step. */
+/* Status is computed when read. Only pending bits, the clear and publication
+   happen at an event, so the caller must not advance past one in a single
+   step. */
 static void vip_event(cl_vip *vip)
 {
     if (vip->frame_clock == CL_FRAME_CLOCKS) {
         vip->frame_clock = 0;
         vip_frame(vip);
+    } else if (vip->drawing && vip->frame_clock == VIP_DRAW_END) {
+        draw_end(vip);
     } else if (vip->display_latched && vip->frame_clock == VIP_LEFT_BUSY_END) {
         vip->pending |= VIP_LEFT_END;
     } else if (vip->display_latched && vip->frame_clock == VIP_RIGHT_BUSY_END) {

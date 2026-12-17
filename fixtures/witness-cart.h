@@ -15,18 +15,26 @@
 #define CL_WITNESS_CELL_Y 16u
 #define CL_WITNESS_CELLS 8u
 
+/* The double-buffer program moves one cell through these left-eye slots, one
+ * slot for each game frame. */
+#define CL_WITNESS_MOVING_X(slot) (64u + 32u * (slot))
+#define CL_WITNESS_MOVING_Y 64u
+#define CL_WITNESS_MOVING_SLOTS 8u
+
 /* Iterations of one guest wait before it gives up and shows the results. */
 #define CL_WITNESS_WAIT_BOUND 100000u
 
 typedef enum {
     CL_WITNESS_STATUS,   /* Cells: scanner ready, frame clock, left then right. */
-    CL_WITNESS_INTERRUPT /* Cells: running, survived two frame starts. */
+    CL_WITNESS_INTERRUPT, /* Cells: running, survived two frame starts. */
+    CL_WITNESS_BUFFERS    /* One moving cell, drawn into the hidden buffer. */
 } cl_witness_kind;
 
 typedef enum {
     CL_WITNESS_POSITIVE,
     CL_WITNESS_DISPLAY_OFF,     /* Status: sync enabled, display disabled. */
-    CL_WITNESS_INTERRUPTS_OPEN  /* Interrupt: PSW leaves interrupts unmasked. */
+    CL_WITNESS_INTERRUPTS_OPEN, /* Interrupt: PSW leaves interrupts unmasked. */
+    CL_WITNESS_EARLY_WRITE      /* Buffers: write before drawing is idle. */
 } cl_witness_variant;
 
 /* Emit an original raw V810 cartridge with a reset vector. Returns false for

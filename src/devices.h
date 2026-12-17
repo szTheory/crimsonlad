@@ -55,6 +55,13 @@ typedef struct {
     uint64_t game_number;
     uint64_t last_game_frame;
     bool display_latched; /* DISP and SYNCE at the last frame boundary. */
+    bool draw_enabled;    /* XPEN. */
+    bool drawing;         /* From a game-frame boundary to the end of drawing. */
+    bool drawn;           /* A finished picture waits for a game frame. */
+    uint8_t shown;        /* Framebuffer 0 or 1 on the display. */
+    uint8_t target;       /* Framebuffer 0 or 1 being drawn. */
+    uint8_t eye_buffer;   /* The framebuffer that eye[] was copied from. */
+    bool eye_from_drawing; /* eye[] was published with display and XPEN on. */
 } cl_vip;
 
 typedef struct {
@@ -89,7 +96,8 @@ typedef struct {
     bool link_pending; /* An external-clock transfer that never completes. */
 } cl_devices;
 
-/* Clocks to the next display window end or frame boundary; at least 1. */
+/* Clocks to the next drawing end, display window end or frame boundary; at
+ * least 1. */
 uint32_t cl_devices_until_event(const cl_devices *devices);
 void cl_devices_advance(cl_devices *devices, uint32_t clocks);
 bool cl_devices_read(const cl_devices *devices, uint32_t address, unsigned width,
