@@ -3,6 +3,7 @@
 #include "machine.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -59,6 +60,20 @@ static void read_options(void)
     struct retro_variable variable = { .key = AVERAGE_KEY };
     average = !(environment(RETRO_ENVIRONMENT_GET_VARIABLE, &variable) &&
                 variable.value != NULL && strcmp(variable.value, "disabled") == 0);
+}
+
+/* Log the first guest stop and ask the frontend to show it: a stopped guest is
+   otherwise only a frozen picture. The text names no path. */
+static void report_stop(cl_run_result result)
+{
+    /* Static: the frontend may keep the pointer after the call. */
+    static char text[128];
+    (void)snprintf(text, sizeof(text), "CrimsonLad: %s at PC=%08" PRIx32,
+                   cl_run_result_name(result), machine->cpu.pc);
+    if (logger != NULL)
+        logger(RETRO_LOG_ERROR, "%s\n", text);
+    struct retro_message message = { .msg = text, .frames = 300 }; /* 6 s. */
+    (void)environment(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 }
 
 static void report(const char *message)
@@ -334,9 +349,7 @@ void retro_run(void)
     const cl_run_result result = cl_run(machine, CL_FRAME_CLOCKS);
     if (result != CL_RUN_BUDGET && !stopped) {
         stopped = true;
-        if (logger != NULL)
-            logger(RETRO_LOG_ERROR, "CrimsonLad: %s at PC=%08" PRIx32 "\n",
-                   cl_run_result_name(result), machine->cpu.pc);
+        report_stop(result);
     }
     record_history(&machine->devices.vip);
     present();

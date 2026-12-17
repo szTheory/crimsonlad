@@ -26,6 +26,11 @@ static uint32_t witness_cells[CL_WITNESS_CELLS];
 static uint32_t witness_image[384u * 224u];
 static unsigned stop_messages;
 static char last_stop[128];
+/* The core's requests to show a message, and what the frontend answers. */
+static unsigned messages_shown;
+static char last_message[sizeof(last_stop)];
+static unsigned last_message_frames;
+static bool messages_refused;
 
 #define AVERAGE_KEY "crimsonlad_frame_average"
 
@@ -78,6 +83,14 @@ static bool host_environment(unsigned command, void *data)
         *(bool *)data = option_updated;
         option_updated = false;
         return true;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_MESSAGE) {
+        const struct retro_message *message = data;
+        const int length = snprintf(last_message, sizeof(last_message), "%s", message->msg);
+        assert(length >= 0 && (size_t)length < sizeof(last_message));
+        last_message_frames = message->frames;
+        ++messages_shown;
+        return !messages_refused;
     }
     return command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS;
 }
@@ -155,6 +168,7 @@ static void load_witness(cl_witness_kind kind, cl_witness_variant variant)
     retro_set_video_refresh(host_witness_video);
     assert(retro_load_game(&game));
     stop_messages = 0;
+    messages_shown = 0;
 }
 
 typedef struct {
@@ -256,6 +270,57 @@ static void check_interrupt_witness(void)
     assert(cells[0] == 0xff2020 && cells[1] == 0 && stop_messages == 1);
     assert(strstr(last_stop, "undelivered guest interrupt at PC=") != NULL);
     puts("Libretro interrupt witness passed");
+}
+
+static void run_frames(unsigned frames)
+{
+    for (unsigned i = 0; i < frames; ++i)
+        retro_run();
+}
+
+/* The player is told of a guest stop once per session, without a path. */
+static void check_stop_message(void)
+{
+    static const char prefix[] = "CrimsonLad: undelivered guest interrupt at PC=";
+    load_witness(CL_WITNESS_INTERRUPT, CL_WITNESS_POSITIVE);
+    run_frames(10);
+    assert(messages_shown == 0);
+    retro_unload_game();
+
+    load_witness(CL_WITNESS_INTERRUPT, CL_WITNESS_INTERRUPTS_OPEN);
+    run_frames(10);
+    assert(messages_shown == 1 && stop_messages == 1);
+    assert(strncmp(last_message, prefix, sizeof(prefix) - 1) == 0);
+    assert(strchr(last_message, '/') == NULL && strchr(last_message, '\\') == NULL);
+    assert(last_message_frames == 300);
+    /* The log line is the same text with its newline. */
+    const size_t length = strlen(last_message);
+    assert(strncmp(last_stop, last_message, length) == 0);
+    assert(strcmp(last_stop + length, "\n") == 0);
+
+    retro_reset();
+    run_frames(10);
+    assert(messages_shown == 2);
+    /* Loaded here, not by load_witness, so that the count carries over. */
+    uint8_t rom[CL_WITNESS_SIZE];
+    assert(cl_make_witness(rom, CL_WITNESS_INTERRUPT, CL_WITNESS_INTERRUPTS_OPEN));
+    const struct retro_game_info game = { .data = rom, .size = sizeof(rom) };
+    assert(retro_load_game(&game));
+    run_frames(10);
+    assert(messages_shown == 3 && stop_messages == 3);
+    retro_unload_game();
+
+    /* A frontend without messages: asked once, and the log is unchanged. */
+    char logged[sizeof(last_stop)];
+    memcpy(logged, last_stop, sizeof(logged));
+    messages_refused = true;
+    load_witness(CL_WITNESS_INTERRUPT, CL_WITNESS_INTERRUPTS_OPEN);
+    run_frames(10);
+    assert(messages_shown == 1 && stop_messages == 1);
+    assert(strcmp(last_stop, logged) == 0);
+    messages_refused = false;
+    retro_unload_game();
+    puts("Libretro stop message passed");
 }
 
 /* Raw output: after warm-up every frame holds exactly one cell, one slot on. */
@@ -533,6 +598,7 @@ int main(int argc, char **argv)
 
     check_status_witness();
     check_interrupt_witness();
+    check_stop_message();
     set_option("disabled"); /* Raw output, so averaging cannot hide a swap fault. */
     check_double_buffer();
     check_presentation();
