@@ -1,20 +1,13 @@
 name: Platforms
 
 # macOS and Windows do not run on every pull request. They run weekly when main
-# has changed, on manual dispatch, before a release (release.yml calls this) and
-# on pull requests that change the platform checks themselves. Do not make any
-# job here a required pull-request check.
+# has changed, on manual dispatch and before a release (release.yml calls this). Do
+# not make any job here a required pull-request check.
 on:
   workflow_call:
   workflow_dispatch:
   schedule:
     - cron: "17 6 * * 1"
-  pull_request:
-    paths:
-      - .github/workflows/platforms.yml
-      - .github/workflows/release.yml
-      - tools/check-windows.sh
-      - tests/compat/**
 
 permissions:
   contents: read

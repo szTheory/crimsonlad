@@ -19,4 +19,6 @@ macOS and Windows (`platforms.yml`) run weekly when `main` has changed, on
 manual dispatch and before a release. Dispatch them by hand after changing
 platform-specific code. Windows has no sanitizers, analyzer or per-test
 watchdog there; the job timeout bounds it. `release.yml` creates a draft
-prerelease only after all three platforms pass.
+prerelease only after all three platforms pass, and refuses an existing tag or
+release. It rebuilds the archive, so qualify the draft's own asset before
+publishing it.

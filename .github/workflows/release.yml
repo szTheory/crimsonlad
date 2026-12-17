@@ -13,6 +13,10 @@ permissions:
   contents: read
   actions: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   request:
     runs-on: ubuntu-24.04
@@ -27,6 +31,10 @@ jobs:
           [ "$GITHUB_REF" = refs/heads/main ] || { echo 'Release from main only' >&2; exit 1; }
           version=$(sed -n 's/^#define CORE_VERSION "\(.*\)"$/\1/p' src/libretro.c)
           [ "$TAG" = "v$version" ] || { echo "Tag does not match core version $version" >&2; exit 1; }
+          # Exit status 2 means that the tag does not exist.
+          status=0
+          git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null || status=$?
+          [ "$status" -eq 2 ] || { echo "Tag $TAG exists or could not be checked" >&2; exit 1; }
 
   linux:
     needs: request
@@ -54,6 +62,12 @@ jobs:
         run: |
           sha256sum -c crimsonlad-linux-x86_64.tar.gz.sha256
           tar -xOf crimsonlad-linux-x86_64.tar.gz BUILD.txt | grep -Fx "Source revision: $GITHUB_SHA"
+          # Drafts have no tag yet, so look for one by name.
+          names=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          if printf '%s\n' "$names" | grep -Fxq "$TAG"; then
+            echo "A release for $TAG already exists" >&2
+            exit 1
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --draft --prerelease --title "$TAG" --notes "Linux x86-64 preview. See README.md in the archive." \
             crimsonlad-linux-x86_64.tar.gz crimsonlad-linux-x86_64.tar.gz.sha256 verification.txt
