@@ -61,7 +61,8 @@ typedef enum {
     CL_WITNESS_DRIFT,         /* The Up cell moves once without input. */
     CL_WITNESS_HELD_STOP,     /* A long hold enables the timer, which stops. */
     CL_WITNESS_HELD_RESTLESS, /* After a long hold one more cell keeps blinking. */
-    CL_WITNESS_DEAD_UP        /* Up is ignored. */
+    CL_WITNESS_DEAD_UP,       /* Up is ignored. */
+    CL_WITNESS_FLICKER        /* The Up cell goes dark for one frame, once. */
 } cl_witness_variant;
 
 /* Emit an original raw V810 cartridge with a reset vector. Returns false for

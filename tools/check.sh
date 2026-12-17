@@ -108,6 +108,9 @@ check_picture() {
     fi
     sed 's/^picture 256 /picture 255 /' "$scratch/pad.expect" >"$scratch/lit.expect"
     expect_picture 2 'picture does not match' "$scratch/pad.vb" "$scratch/lit.expect"
+    # The same lit region with another hash: only the hash can reject it.
+    sed 's/058a703da34ed325$/058a703da34ed326/' "$scratch/pad.expect" >"$scratch/hash.expect"
+    expect_picture 2 'picture does not match' "$scratch/pad.vb" "$scratch/hash.expect"
     sed -e 's/^up /was_up /' -e 's/^down /up /' -e 's/^was_up /down /' \
         "$scratch/pad.expect" >"$scratch/swapped.expect"
     expect_picture 2 'up change does not match' "$scratch/pad.vb" "$scratch/swapped.expect"
@@ -138,6 +141,16 @@ check_picture_failures() {
     require_presses_passed
     expect_failing_variant held-restless 'up did not settle'
     require_presses_passed
+    # A press longer than the variant's delay starts the blinking cell, which
+    # is dark again when the change is measured. The press stage must fail.
+    sed 's/^press 10$/press 40/' "$scratch/pad.expect" >"$scratch/long-press.expect"
+    expect_picture 2 'up did not settle' "$scratch/held-restless.vb" "$scratch/long-press.expect"
+    if grep -q '^up hold:' "$scratch/picture.log"; then
+        cat "$scratch/picture.log" >&2
+        printf '%s\n' 'Picture checker let a restless press reach the holds' >&2
+        exit 1
+    fi
+    expect_failing_variant flicker 'picture not steady'
     # A cartridge that ignores Up fails the authored expectation, and an
     # expectation that states no change for Up is refused.
     expect_failing_variant dead-up 'up change does not match'

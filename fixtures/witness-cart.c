@@ -449,6 +449,15 @@ static void pad_program(emitter *e, cl_witness_variant variant)
     long_op(e, MOVEA, 0, INK, 0xffff);
     for (unsigned d = 0; d < directions; ++d)
         cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d), CL_WITNESS_MOVING_Y);
+    if (variant == CL_WITNESS_FLICKER) {
+        /* Show the whole picture, then the Up cell dark, then restore it. */
+        for (unsigned lit = 0; lit < 2; ++lit) {
+            register_write(e, INTCLR, FRAME_START);
+            wait_bits(e, INTPND, FRAME_START, true);
+            long_op(e, MOVEA, 0, INK, lit != 0 ? 0xffff : 0);
+            cell(e, LEFT0, CL_WITNESS_MOVING_X(0), CL_WITNESS_MOVING_Y);
+        }
+    }
 
     constant(e, PAD, 0x02000000u);
     short_op(e, MOV, 0, PASSES);
@@ -469,7 +478,8 @@ static void pad_program(emitter *e, cl_witness_variant variant)
         cell(e, LEFT0, CL_WITNESS_MOVING_X(2u * d + 1u), CL_WITNESS_MOVING_Y);
         patch_branch(e, released, e->at, BE);
     }
-    if (variant != CL_WITNESS_POSITIVE && variant != CL_WITNESS_DEAD_UP)
+    if (variant != CL_WITNESS_POSITIVE && variant != CL_WITNESS_DEAD_UP &&
+        variant != CL_WITNESS_FLICKER)
         pad_fault(e, variant);
     /* The loop is longer than a conditional branch reaches. */
     const size_t back = e->at;
@@ -595,7 +605,8 @@ bool cl_make_witness(uint8_t rom[static CL_WITNESS_SIZE], cl_witness_kind kind,
     case CL_WITNESS_PAD:
         supported |= variant == CL_WITNESS_BLANK || variant == CL_WITNESS_UNIFORM ||
                      variant == CL_WITNESS_DRIFT || variant == CL_WITNESS_HELD_STOP ||
-                     variant == CL_WITNESS_HELD_RESTLESS || variant == CL_WITNESS_DEAD_UP;
+                     variant == CL_WITNESS_HELD_RESTLESS || variant == CL_WITNESS_DEAD_UP ||
+                     variant == CL_WITNESS_FLICKER;
         break;
     default: supported = false; break;
     }

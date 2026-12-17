@@ -14,7 +14,8 @@ int main(int argc, char **argv)
         {"drift", CL_WITNESS_DRIFT},
         {"held-stop", CL_WITNESS_HELD_STOP},
         {"held-restless", CL_WITNESS_HELD_RESTLESS},
-        {"dead-up", CL_WITNESS_DEAD_UP}
+        {"dead-up", CL_WITNESS_DEAD_UP},
+        {"flicker", CL_WITNESS_FLICKER}
     };
     if (argc != 3) {
         fputs("usage: make-pad-witness VARIANT OUTPUT\n", stderr);
