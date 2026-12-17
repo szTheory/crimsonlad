@@ -24,6 +24,8 @@ run_tests() {
     "$scratch/shr"
     "$compiler" "$@" src/machine.c src/devices.c tests/shl.c -o "$scratch/shl"
     "$scratch/shl"
+    "$compiler" "$@" src/machine.c src/devices.c tests/cpu.c -o "$scratch/cpu"
+    "$scratch/cpu"
     "$compiler" "$@" src/machine.c src/devices.c fixtures/diagnostic.c tests/devices.c -o "$scratch/devices"
     "$scratch/devices"
     "$compiler" "$@" src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c tests/libretro.c -o "$scratch/libretro"
