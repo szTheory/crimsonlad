@@ -6,8 +6,6 @@
 
 enum {
     VIP_VRM_END = 0x20000,
-    VIP_VRM_BANK_MASK = 0x7fff,
-    VIP_CHARACTER_OFFSET = 0x6000,
     VIP_WORLD_BASE = 0x3d800,
     VIP_WORLD_END = VIP_WORLD_BASE + 2u * CL_VIP_WORLD_WORDS,
     VIP_COLUMN_BASE = 0x3dc00,
@@ -44,19 +42,12 @@ enum {
     VSU_BASE = 0x01000000
 };
 
-static bool framebuffer(uint32_t address, unsigned width)
+/* Framebuffer and character data take aligned byte, halfword and word access.
+   Alignment keeps each access inside one of these windows. */
+static bool direct_vram(uint32_t address, unsigned width)
 {
     return (width == 1 || width == 2 || width == 4) &&
-           address < VIP_VRM_END &&
-           (address & VIP_VRM_BANK_MASK) <= VIP_CHARACTER_OFFSET - width;
-}
-
-/* The last 8 KiB of each direct VRM bank holds character data. */
-static bool character_halfword(uint32_t address, unsigned width)
-{
-    return width == 2 && (address & 1u) == 0 &&
-           address < VIP_VRM_END &&
-           (address & VIP_VRM_BANK_MASK) >= VIP_CHARACTER_OFFSET;
+           (address & (width - 1u)) == 0 && address < VIP_VRM_END;
 }
 
 /* CPU halfword access to the world table. This VIP does not perform drawing. */
@@ -128,7 +119,7 @@ static bool vip_register(const cl_vip *vip, uint32_t address, uint16_t *value)
 
 static bool vip_write(cl_vip *vip, uint32_t address, unsigned width, uint32_t value)
 {
-    if (framebuffer(address, width) || character_halfword(address, width)) {
+    if (direct_vram(address, width)) {
         for (unsigned i = 0; i < width; ++i)
             vip->vram[address + i] = (uint8_t)(value >> (8u * i));
         return true;
@@ -295,7 +286,7 @@ size_t cl_take_audio(cl_vsu *vsu, int16_t *output, size_t frames)
 bool cl_devices_read(const cl_devices *d, uint32_t address, unsigned width,
                      uint32_t *value)
 {
-    if (framebuffer(address, width) || character_halfword(address, width)) {
+    if (direct_vram(address, width)) {
         *value = read_bytes(d->vip.vram + address, width);
         return true;
     }

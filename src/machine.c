@@ -43,6 +43,10 @@ static bool write_bus(cl_machine *m, uint32_t address, unsigned width,
                       uint32_t value)
 {
     const uint32_t physical = address & ADDRESS_MASK;
+    /* Inference: the references describe unmapped and register space, not ROM
+       writes. A store to the ROM region has no effect. */
+    if ((physical >> 24) == 7)
+        return true;
     if ((physical >> 24) != 5)
         return cl_devices_write(&m->devices, physical, width, value);
     for (unsigned byte = 0; byte < width; ++byte)
