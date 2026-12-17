@@ -1,7 +1,7 @@
-# Character RAM halfword access
+# Character RAM access
 
-The shared core supports aligned CPU halfword reads and writes in all four
-direct VIP character RAM windows.
+The shared core supports aligned CPU byte, halfword and word reads and writes
+in all four direct VIP character RAM windows.
 
 | Bank | Byte range | Last aligned halfword |
 | --- | --- | --- |
@@ -11,19 +11,20 @@ direct VIP character RAM windows.
 | 3 | `0x0001e000–0x0001ffff` | `0x0001fffe` |
 
 Nintendo maps these windows to four distinct 8 KiB areas of VRM and
-documents two-byte software reads and writes through the VIP. The verified
-case is immediate storage and readback before display or drawing setup.
-The manual covers the map on scan pages 76–79 and reset and CPU access
-on pages 130–132. Address remaps, other access widths, timing and retention
-are outside the verified behavior.
+documents software reads and writes through the VIP. The verified case is
+immediate storage and readback before display or drawing setup. The manual
+covers the map on scan pages 76–79 and reset and CPU access on pages
+130–132. The character RAM mirror at `0x00078000` is refused. Timing and
+retention are outside the verified behavior.
 [Nintendo Virtual Boy Development Manual, Revision C](https://cdn3.guidessimo.com/view/1144/1144575-virtual_boy.pdf)
 
 `tools/check.sh` boots an authored cartridge from reset. It writes a
 distinct nonzero value to each bank, reads them all back, clears bank 1
-and verifies all four again. A second run redirects the clear to the
-next halfword. The guest must halt at the failed comparison before
-writing the pass signature. The device test also checks both ends of
-each bank, neighboring framebuffers and refused accesses.
+and verifies all four again. That guest uses halfword access; the device
+test covers byte and word access in bank 0. A second run redirects the
+clear to the next halfword. The guest must halt at the failed comparison
+before writing the pass signature. The device test also checks both ends
+of each bank, neighboring framebuffers and refused accesses.
 
 ## Replay the pinned demo
 
