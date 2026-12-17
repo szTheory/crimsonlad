@@ -397,16 +397,57 @@ static const uint8_t boot_registers_cartridge[VIP_WITNESS_ROM_SIZE] = {
 #undef BOOT_COMPARE
 #undef BOOT_CLEAR
 #undef BOOT_STORE
+enum {
+    COLUMN_STORE_DISPLACEMENT = 54,
+    COLUMN_COMPARE_FAILURE = 84
+};
+
+/* Sentinels, then store 512 distinct halfwords across the column table and
+   read each one back. */
+static const uint8_t column_cartridge[VIP_WITNESS_ROM_SIZE] = {
+    WORD(0xbc20), WORD(0x0005), /* MOVHI 5, r0, r1 */
+    WORD(0xb021), WORD(0xf800), /* ORI f800, r1, r1 (VIP registers) */
+    WORD(0xb040), WORD(0x1234), /* ORI 1234, r0, r2 */
+    WORD(0xd441), WORD(0x0002), /* ST.H r2, 2[r1] (INTENB sentinel) */
+    WORD(0xbc20), WORD(0x0003), /* MOVHI 3, r0, r1 */
+    WORD(0xb021), WORD(0xdbfe), /* ORI dbfe, r1, r1 (last world table halfword) */
+    WORD(0xb040), WORD(0x5a5a), /* ORI 5a5a, r0, r2 */
+    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] (world table sentinel) */
+    WORD(0xbc20), WORD(0x0003), /* MOVHI 3, r0, r1 */
+    WORD(0xb021), WORD(0xdc00), /* ORI dc00, r1, r1 (column table base) */
+    WORD(0xbca0), WORD(0x0003), /* MOVHI 3, r0, r5 */
+    WORD(0xb0a5), WORD(0xe000), /* ORI e000, r5, r5 (column table end) */
+    WORD(0xb040), WORD(0x1000), /* ORI 1000, r0, r2 (first value) */
+    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] */
+    WORD(0x4422),               /* ADD 2, r1 */
+    WORD(0x4441),               /* ADD 1, r2 */
+    WORD(0x0c25),               /* CMP r5, r1 */
+    WORD(0x95f6),               /* BNE -10 */
+    WORD(0xbc20), WORD(0x0003), /* MOVHI 3, r0, r1 */
+    WORD(0xb021), WORD(0xdc00), /* ORI dc00, r1, r1 */
+    WORD(0xb040), WORD(0x1000), /* ORI 1000, r0, r2 */
+    WORD(0xc461), WORD(0x0000), /* LD.H 0[r1], r3 */
+    WORD(0x0c62), WORD(0x8404), /* CMP r2, r3; BE +4 */
+    [COLUMN_COMPARE_FAILURE] = WORD(0x6800), /* HALT on mismatch */
+    WORD(0x4422),               /* ADD 2, r1 */
+    WORD(0x4441),               /* ADD 1, r2 */
+    WORD(0x0c25),               /* CMP r5, r1 */
+    WORD(0x95f0),               /* BNE -16 */
+    WORD(0xbc20), WORD(0x0500), /* MOVHI 0500, r0, r1 (WRAM) */
+    WORD(0xd441), WORD(0x0000), /* ST.H r2, 0[r1] (pass signature 0x1200) */
+    WORD(0x6800),
+    [VIP_WITNESS_ROM_SIZE - 16] = WORD(0xabff), WORD(0xfc10)
+};
 #undef WORD
 
 static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNESS_ROM_SIZE],
-                              const char *name)
+                              uint32_t clocks, const char *name)
 {
     if (cl_load(m, rom, VIP_WITNESS_ROM_SIZE) != CL_CART_OK) {
         fprintf(stderr, "VIP %s cartridge refused\n", name);
         return false;
     }
-    const cl_run_result stop = cl_run(m, 600);
+    const cl_run_result stop = cl_run(m, clocks);
     if (stop != CL_RUN_BUDGET) {
         fprintf(stderr, "VIP %s witness: %s\n", name, cl_run_result_name(stop));
         return false;
@@ -416,7 +457,7 @@ static bool run_vip_cartridge(cl_machine *m, const uint8_t rom[static VIP_WITNES
 
 static bool check_world_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
-    if (!run_vip_cartridge(m, world_cartridge, "world") || m->wram[0] != 0x40 || m->wram[1] != 0) {
+    if (!run_vip_cartridge(m, world_cartridge, 600, "world") || m->wram[0] != 0x40 || m->wram[1] != 0) {
         fputs("VIP world guest assertion failed\n", stderr);
         return false;
     }
@@ -424,7 +465,7 @@ static bool check_world_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_RO
     wrong[WORLD_END_PAYLOAD] = 0;
     /* HALT advances PC by the instruction's two bytes. */
     const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE + WORLD_END_FAILURE + 2u;
-    if (!run_vip_cartridge(m, wrong, "world") || m->cpu.pc != failure_pc ||
+    if (!run_vip_cartridge(m, wrong, 600, "world") || m->cpu.pc != failure_pc ||
         m->wram[0] != 0 || m->wram[1] != 0) {
         fputs("VIP world wrong-value control missed the guest comparison\n", stderr);
         return false;
@@ -434,7 +475,7 @@ static bool check_world_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_RO
         uint32_t address;
         unsigned width;
     } unmapped[] = {
-        {0x3d7fe, 2}, {0x3dc00, 2}, {0x3dbe1, 2}, {0x3dbe0, 1}, {0x3dbe0, 4}
+        {0x3d7fe, 2}, {0x3dbe1, 2}, {0x3dbe0, 1}, {0x3dbe0, 4}
     };
     for (size_t i = 0; i < sizeof(unmapped) / sizeof(unmapped[0]); ++i) {
         const uint32_t address = unmapped[i].address;
@@ -446,9 +487,47 @@ static bool check_world_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_RO
     return true;
 }
 
+static bool check_column_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
+{
+    /* The two 512-element loops need roughly 12000 clocks. */
+    if (!run_vip_cartridge(m, column_cartridge, 30000, "column table") ||
+        m->wram[0] != 0 || m->wram[1] != 0x12) {
+        fputs("VIP column table guest assertion failed\n", stderr);
+        return false;
+    }
+    uint32_t value;
+    assert(cl_devices_read(&m->devices, 0x3dbfe, 2, &value) && value == 0x5a5a);
+    assert(cl_devices_read(&m->devices, 0x5f802, 2, &value) && value == 0x1234);
+
+    static const struct {
+        uint32_t address;
+        unsigned width;
+    } unmapped[] = {
+        {0x3dc00, 1}, {0x3dc00, 4}, {0x3dc01, 2}, {0x3dfff, 1}, {0x3dfff, 2}, {0x3e000, 2}
+    };
+    for (size_t i = 0; i < sizeof(unmapped) / sizeof(unmapped[0]); ++i) {
+        const uint32_t address = unmapped[i].address;
+        const unsigned width = unmapped[i].width;
+        assert(!cl_devices_read(&m->devices, address, width, &value));
+        assert(!cl_devices_write(&m->devices, address, width, 0xffff));
+    }
+
+    memcpy(wrong, column_cartridge, sizeof(column_cartridge));
+    wrong[COLUMN_STORE_DISPLACEMENT] = 0xfe; /* Displacement -2: every store lands one low. */
+    wrong[COLUMN_STORE_DISPLACEMENT + 1] = 0xff;
+    const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE +
+                                COLUMN_COMPARE_FAILURE + 2u;
+    if (!run_vip_cartridge(m, wrong, 30000, "column table") || m->cpu.pc != failure_pc ||
+        m->wram[0] != 0 || m->wram[1] != 0) {
+        fputs("VIP column table redirected store missed the guest comparison\n", stderr);
+        return false;
+    }
+    return true;
+}
+
 static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
-    if (!run_vip_cartridge(m, character_cartridge, "character") ||
+    if (!run_vip_cartridge(m, character_cartridge, 600, "character") ||
         m->wram[0] != 0xa5 || m->wram[1] != 0x5a) {
         fputs("VIP character storage assertion failed\n", stderr);
         return false;
@@ -457,7 +536,7 @@ static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNES
     wrong[CHARACTER_CLEAR_DISPLACEMENT] = 2;
     const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE +
                                 CHARACTER_CLEAR_FAILURE + 2u;
-    if (!run_vip_cartridge(m, wrong, "character") || m->cpu.pc != failure_pc ||
+    if (!run_vip_cartridge(m, wrong, 600, "character") || m->cpu.pc != failure_pc ||
         m->wram[0] != 0 || m->wram[1] != 0) {
         fputs("VIP character redirected clear missed the guest comparison\n", stderr);
         return false;
@@ -503,7 +582,7 @@ static bool check_character_store(cl_machine *m, uint8_t wrong[static VIP_WITNES
 
 static bool check_drawing_reset(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
-    if (!run_vip_cartridge(m, drawing_reset_cartridge, "drawing reset") ||
+    if (!run_vip_cartridge(m, drawing_reset_cartridge, 600, "drawing reset") ||
         m->wram[0] != 0x1f || m->wram[1] != 0) {
         fputs("VIP drawing reset guest assertion failed\n", stderr);
         return false;
@@ -512,7 +591,7 @@ static bool check_drawing_reset(cl_machine *m, uint8_t wrong[static VIP_WITNESS_
     wrong[DRAWING_RESET_COMMAND] = 0x80; /* MOV 0, r4. Retain the same XPCTRL store. */
     const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE +
                                 DRAWING_RESET_FAILURE + 2u;
-    if (!run_vip_cartridge(m, wrong, "drawing reset") || m->cpu.pc != failure_pc ||
+    if (!run_vip_cartridge(m, wrong, 600, "drawing reset") || m->cpu.pc != failure_pc ||
         m->wram[0] != 0 || m->wram[1] != 0) {
         fputs("VIP drawing reset clear-bit control missed the guest comparison\n", stderr);
         return false;
@@ -558,7 +637,7 @@ static void check_rest(cl_machine *m)
 
 static bool check_gplt0(cl_machine *m)
 {
-    if (!run_vip_cartridge(m, gplt0_cartridge, "GPLT0"))
+    if (!run_vip_cartridge(m, gplt0_cartridge, 600, "GPLT0"))
         return false;
     if (m->wram[0] != 0xe4 || m->wram[1] != 0) {
         fprintf(stderr, "VIP GPLT0 guest comparison failed at PC=%08" PRIx32
@@ -581,7 +660,7 @@ static bool check_gplt0(cl_machine *m)
 
 static bool check_gplt1(cl_machine *m)
 {
-    if (!run_vip_cartridge(m, gplt1_cartridge, "GPLT1"))
+    if (!run_vip_cartridge(m, gplt1_cartridge, 600, "GPLT1"))
         return false;
     if (m->wram[0] != 0xe4 || m->wram[1] != 0) {
         fprintf(stderr, "VIP GPLT1 guest comparison failed at PC=%08" PRIx32
@@ -607,7 +686,7 @@ static bool expect_boot_failure(cl_machine *m, const uint8_t wrong[static VIP_WI
 {
     /* HALT advances PC by the instruction's two bytes. */
     const uint32_t failure_pc = CL_RESET_PC + 16u - VIP_WITNESS_ROM_SIZE + failure + 2u;
-    if (!run_vip_cartridge(m, wrong, "boot register") || m->cpu.pc != failure_pc ||
+    if (!run_vip_cartridge(m, wrong, 600, "boot register") || m->cpu.pc != failure_pc ||
         m->cpu.regs[3] != masked_read || m->wram[0] != 0 || m->wram[1] != 0) {
         fprintf(stderr, "VIP boot register %s control missed the guest comparison: PC=%08"
                         PRIx32 " masked read=%08" PRIx32 "\n",
@@ -636,7 +715,7 @@ static void check_boot_register_masks(cl_devices *d)
 
 static bool check_boot_registers(cl_machine *m, uint8_t wrong[static VIP_WITNESS_ROM_SIZE])
 {
-    if (!run_vip_cartridge(m, boot_registers_cartridge, "boot register"))
+    if (!run_vip_cartridge(m, boot_registers_cartridge, 600, "boot register"))
         return false;
     if (m->wram[0] != 0x78 || m->wram[1] != 0) {
         fprintf(stderr, "VIP boot register guest comparison failed at PC=%08" PRIx32
@@ -716,12 +795,12 @@ int main(void)
     check_input_audio(&m, rom);
     check_latch();
     if (!check_world_store(&m, rom) || !check_character_store(&m, rom) ||
-        !check_drawing_reset(&m, rom))
+        !check_drawing_reset(&m, rom) || !check_column_store(&m, rom))
         return 1;
     check_rest(&m);
     if (!check_gplt0(&m) || !check_gplt1(&m) || !check_boot_registers(&m, rom))
         return 1;
     check_boot_register_masks(&m.devices);
-    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register witnesses passed");
+    puts("Guest stereo, pad, VSU, VIP storage, drawing reset, REST, GPLT0/GPLT1 and boot register and column table witnesses passed");
     return 0;
 }
