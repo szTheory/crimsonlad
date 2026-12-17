@@ -139,6 +139,93 @@ check_picture_failures() {
     expect_failing_variant held-restless 'up did not settle'
     require_presses_passed
     printf '%s\n' 'Picture checker failure controls passed'
+    check_picture_refusals
+}
+
+# Every refusal rule of the expectation parser, each broken alone, then the
+# accepted forms and the file and argument refusals.
+refuse_file() {
+    expect_picture 1 'Bad expectation' "$scratch/pad.vb" "$scratch/bad.expect"
+}
+# Change the authored expectation with a sed script that must have an effect.
+refuse_edit() {
+    sed "$@" "$scratch/pad.expect" >"$scratch/bad.expect"
+    if cmp -s "$scratch/pad.expect" "$scratch/bad.expect"; then
+        printf '%s\n' "Parser control changed nothing: $*" >&2
+        exit 1
+    fi
+    refuse_file
+}
+# Append one line, after removing the line for a key if one is named.
+refuse_line() {
+    { sed "/^$1 /d" "$scratch/pad.expect"; printf "$2\n"; } >"$scratch/bad.expect"
+    refuse_file
+}
+# A file or argument refusal must not repeat a path or a file name.
+expect_pathless() {
+    expect_picture 1 "$@"
+    if grep -qF -e "$scratch" -e absent- -e short.vb "$scratch/picture.log"; then
+        printf '%s\n' 'Picture checker printed a path' >&2
+        exit 1
+    fi
+}
+check_picture_refusals() {
+    # Keys: an unknown one, a repeated one and a missing one. No line is named
+    # "unknown", so the first two only append.
+    refuse_line unknown 'unknown 1'
+    refuse_line unknown 'press 10'
+    refuse_edit '/^hold /d'
+    # Integers.
+    refuse_edit 's/^budget 10$/budget 0/'
+    refuse_edit 's/^budget 10$/budget 10001/'
+    refuse_edit 's/^after_press 20$/after_press 1/'
+    refuse_edit 's/^after_hold 20$/after_hold 1/'
+    refuse_edit 's/^press 10$/press +10/'
+    refuse_edit 's/^press 10$/press 10x/'
+    # Field counts.
+    refuse_edit 's/^press 10$/press/'
+    refuse_edit 's/^press 10$/press 10 1/'
+    refuse_edit 's/^picture .*/& 1/'
+    refuse_edit 's/^up .*/& 1/'
+    refuse_edit 's/^\(up .*\) [0-9]*$/\1/'
+    # Ranges.
+    refuse_edit 's/^picture 256 /picture 86017 /'
+    refuse_edit 's/^\(picture 256 64 64\) 263 /\1 384 /'
+    refuse_edit 's/^\(picture 256 64 64 263\) 71 /\1 224 /'
+    # Corner order.
+    refuse_edit 's/^picture 256 64 64 263 /picture 256 264 64 263 /'
+    refuse_edit 's/^picture 256 64 64 /picture 256 64 72 /'
+    refuse_edit 's/^\(up 64 64 64 71 71 64\) 96 64 103 /\1 103 64 96 /'
+    # An empty set has no box.
+    refuse_edit 's/^up 64 /up 0 /'
+    # Hash digits.
+    refuse_edit 's/058a703da34ed325$/058a703da34ed32/'
+    refuse_edit 's/058a703da34ed325$/058a703da34ed3255/'
+    refuse_edit 's/058a703da34ed325$/058a703da34ed32g/'
+    # Line length and bytes. The zero-padded value and the zero byte would
+    # read as "press 10" without their own rules.
+    refuse_line press "press 10$(printf '%130s' '')"
+    refuse_line press "press $(printf '%0122d' 10)" # 128 bytes, one too many.
+    refuse_line press 'press 10\000'
+    printf '%s\n' 'Bad expectation controls refused'
+
+    # Accepted forms: any line order, and an empty set with a zero box.
+    sed '1!G;h;$!d' "$scratch/pad.expect" >"$scratch/reversed.expect"
+    expect_picture 0 'picture check passed' "$scratch/pad.vb" "$scratch/reversed.expect"
+    sed 's/^up 64 64 64 71 71 /up 0 0 0 0 0 /' "$scratch/pad.expect" >"$scratch/empty.expect"
+    expect_picture 2 'up change does not match' "$scratch/pad.vb" "$scratch/empty.expect"
+
+    # Files and arguments.
+    expect_pathless 'Could not read the cartridge' \
+        "$scratch/absent-cartridge.vb" "$scratch/pad.expect"
+    head -c 16 /dev/zero >"$scratch/short.vb"
+    expect_pathless 'Cartridge refused' "$scratch/short.vb" "$scratch/pad.expect"
+    head -c 16777217 /dev/zero >"$scratch/long.vb"
+    expect_pathless 'Could not read the cartridge' "$scratch/long.vb" "$scratch/pad.expect"
+    expect_pathless 'Could not read the expectation' \
+        "$scratch/pad.vb" "$scratch/absent-expectation"
+    expect_pathless 'usage: check-picture ROM EXPECTATION' "$scratch/pad.vb"
+    printf '%s\n' 'Picture checker refusal controls passed'
 }
 
 # Build and run every test with the given compiler flags.
