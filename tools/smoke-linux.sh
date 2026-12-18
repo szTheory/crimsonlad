@@ -14,6 +14,8 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/crimsonlad-install.XXXXXX")
 xvfb=
 frontend=
 cleanup() {
+    status=$?
+    [ "$status" -eq 0 ] || printf 'Smoke exit status %s\n' "$status" >&2
     if [ -n "$frontend" ]; then
         kill "$frontend" 2>/dev/null || true
         wait "$frontend" 2>/dev/null || true
@@ -25,7 +27,9 @@ cleanup() {
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'echo "Smoke received HUP" >&2; exit 1' HUP
+trap 'echo "Smoke received INT" >&2; exit 1' INT
+trap 'echo "Smoke received TERM" >&2; exit 1' TERM
 stage="$scratch/installed"
 user="$scratch/user"
 mkdir -p "$stage" "$scratch/runtime" "$user/config" "$user/data" "$user/cache" "$user/state" \
@@ -58,6 +62,7 @@ glibc=$(objdump -T "$stage/crimsonlad_libretro.so" | grep -o 'GLIBC_[0-9.]*' | s
 printf 'Highest GLIBC symbol version: %s\n' "$glibc"
 stage_done probe-run
 
+echo 'Stage frontend-start'
 Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp 3>"$scratch/display" >"$scratch/xvfb.log" 2>&1 &
 xvfb=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do
