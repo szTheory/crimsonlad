@@ -79,7 +79,7 @@ def main():
             finally:
                 x11.XDestroyImage(image)
 
-        wait_for(lambda: red(72, 56) >= 210 and 55 <= red(60, 90) <= 120,
+        wait_for(lambda: red(72, 56) >= 210 and 55 <= red(60, 120) <= 120,
                  "authored locator and idle D-pad up arrow did not render")
         idle_length = wait_for(lambda: len(captured(capture)),
                                "frontend audio capture stayed empty")
@@ -92,12 +92,12 @@ def main():
         xdo("windowfocus", window)
         xdo("keydown", "Up")
         try:
-            wait_for(lambda: red(60, 90) >= 210, "left D-pad up arrow did not brighten")
+            wait_for(lambda: red(60, 120) >= 210, "left D-pad up arrow did not brighten")
             wait_for(lambda: any(captured(capture, idle_length)),
                      "held key produced no audio")
         finally:
             xdo("keyup", "Up")
-        wait_for(lambda: 55 <= red(60, 90) <= 120, "left D-pad up arrow did not return to idle")
+        wait_for(lambda: 55 <= red(60, 120) <= 120, "left D-pad up arrow did not return to idle")
         # Held, not tapped: a tap can fall between two input polls.
         xdo("keydown", "Escape")
         try:

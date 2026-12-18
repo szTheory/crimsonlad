@@ -86,7 +86,7 @@ static void cell_point(unsigned cell, unsigned *x, unsigned *y)
 {
     /* The left D-pad is a cross of arrows; the other ten are cells in a row. */
     static const unsigned arrow_x[] = { 60, 60, 8, 136 };
-    static const unsigned arrow_y[] = { 90, 200, 150, 150 };
+    static const unsigned arrow_y[] = { 120, 168, 150, 150 };
     if (cell < 4) {
         *x = arrow_x[cell];
         *y = arrow_y[cell];
@@ -133,6 +133,34 @@ static void check_input_audio(cl_machine *m, uint8_t rom[static CL_DIAGNOSTIC_SI
     (void)cl_take_audio(&m->devices.vsu, discarded, CL_AUDIO_CAPACITY);
     assert(cl_run(m, CL_FRAME_CLOCKS) == CL_RUN_BUDGET);
     check_audio(&m->devices.vsu, false);
+}
+
+static void check_arrow_orientation(cl_machine *m)
+{
+    /* Each held arrow must be narrow at its apex and wide at its base. */
+    static const struct {
+        uint16_t pad;
+        unsigned apex_x, apex_y;
+        unsigned outside_x, outside_y;
+        unsigned base_x, base_y;
+    } arrows[] = {
+        { CL_PAD_LEFT_UP,    68,  84,  52,  84,  52, 120 },
+        { CL_PAD_LEFT_DOWN,  68, 200,  52, 200,  52, 168 },
+        { CL_PAD_LEFT_LEFT,   8, 150,   8, 128,  40, 128 },
+        { CL_PAD_LEFT_RIGHT,136, 150, 136, 128, 104, 128 },
+    };
+    for (unsigned i = 0; i < sizeof(arrows) / sizeof(arrows[0]); ++i) {
+        cl_set_pad(&m->devices.pad, arrows[i].pad);
+        assert(cl_run(m, CL_FRAME_CLOCKS * 2u) == CL_RUN_BUDGET);
+        assert(cl_eye_pixel(&m->devices.vip, CL_EYE_LEFT,
+                            arrows[i].apex_x, arrows[i].apex_y) == 3u);
+        assert(cl_eye_pixel(&m->devices.vip, CL_EYE_LEFT,
+                            arrows[i].outside_x, arrows[i].outside_y) == 0u);
+        assert(cl_eye_pixel(&m->devices.vip, CL_EYE_LEFT,
+                            arrows[i].base_x, arrows[i].base_y) == 3u);
+    }
+    cl_set_pad(&m->devices.pad, 0);
+    assert(cl_run(m, CL_FRAME_CLOCKS * 2u) == CL_RUN_BUDGET);
 }
 
 static void check_latch(void)
@@ -1078,6 +1106,7 @@ int main(void)
     check_stereo(&m, rom);
     m = (cl_machine){0};
     check_input_audio(&m, rom);
+    check_arrow_orientation(&m);
     check_latch();
     if (!check_world_store(&m, rom) || !check_character_store(&m, rom) ||
         !check_drawing_reset(&m, rom) || !check_column_store(&m, rom) ||

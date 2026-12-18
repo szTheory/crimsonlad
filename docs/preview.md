@@ -4,8 +4,8 @@ This Linux x86-64 preview runs the included original Virtual Boy diagnostic in
 RetroArch. The diagnostic presents the left eye in red. The static rectangle
 and a small marker in the top-right corner show that the cartridge is running.
 The left D-pad is a cross of four large arrows; the right D-pad and the
-buttons are cells in a row below. Press a control to brighten its arrow or
-cell and hear a tone while held.
+buttons are cells in a row to the right. Press a control to brighten its
+arrow or cell and hear a tone while held.
 
 ## Run the preview
 

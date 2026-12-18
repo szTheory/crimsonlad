@@ -16,6 +16,12 @@ enum {
     INVERT = 16, COLUMNS = 17, PAD_STATE = 18
 };
 
+/* Left D-pad up, down, left, right, then the right D-pad and buttons. */
+static const uint16_t input_masks[] = {
+    0x0800, 0x0400, 0x0200, 0x0100, 0x0040, 0x8000, 0x4000,
+    0x0080, 0x0004, 0x0008, 0x0020, 0x0010, 0x2000, 0x1000
+};
+
 #define TITLE_OFFSET (CL_DIAGNOSTIC_SIZE - 0x220u)
 
 typedef struct {
@@ -192,23 +198,24 @@ static void input_ink(emitter *e, uint16_t mask)
 
 static void draw_dpad(emitter *e)
 {
-    /* Four large arrows in a D-pad cross, each built from 16-row bands. */
-    input_ink(e, 0x0800); /* Left D-pad up. */
-    rectangle(e, 52, 80, 32, 16, 3, INK);
+    /* Four large arrows in a D-pad cross, each built from 16-row bands.
+       The apex points away from the centre: narrow at the outer end. */
+    input_ink(e, input_masks[0]); /* Left D-pad up: narrow top, wide bottom. */
+    rectangle(e, 64, 80, 8, 16, 3, INK);
     rectangle(e, 58, 96, 20, 16, 3, INK);
-    rectangle(e, 64, 112, 8, 16, 3, INK);
+    rectangle(e, 52, 112, 32, 16, 3, INK);
 
-    input_ink(e, 0x0400); /* Down. */
-    rectangle(e, 64, 160, 8, 16, 3, INK);
+    input_ink(e, input_masks[1]); /* Down: wide top, narrow bottom. */
+    rectangle(e, 52, 160, 32, 16, 3, INK);
     rectangle(e, 58, 176, 20, 16, 3, INK);
-    rectangle(e, 52, 192, 32, 16, 3, INK);
+    rectangle(e, 64, 192, 8, 16, 3, INK);
 
-    input_ink(e, 0x0200); /* Left. */
+    input_ink(e, input_masks[2]); /* Left. */
     rectangle(e, 0, 144, 16, 16, 3, INK);
     rectangle(e, 16, 128, 16, 48, 3, INK);
     rectangle(e, 32, 112, 16, 80, 3, INK);
 
-    input_ink(e, 0x0100); /* Right. */
+    input_ink(e, input_masks[3]); /* Right. */
     rectangle(e, 128, 144, 16, 16, 3, INK);
     rectangle(e, 112, 128, 16, 48, 3, INK);
     rectangle(e, 96, 112, 16, 80, 3, INK);
@@ -217,14 +224,10 @@ static void draw_dpad(emitter *e)
 static void draw_inputs(emitter *e)
 {
     /* The left D-pad is the cross above; right D-pad and buttons are cells. */
-    static const uint16_t masks[] = {
-        0x0040, 0x8000, 0x4000, 0x0080, 0x0004,
-        0x0008, 0x0020, 0x0010, 0x2000, 0x1000
-    };
     draw_dpad(e);
-    for (unsigned i = 0; i < sizeof(masks) / sizeof(masks[0]); ++i) {
-        input_ink(e, masks[i]);
-        rectangle(e, 150u + 20u * i, 144, 12, 32, 3, INK);
+    for (unsigned i = 4; i < sizeof(input_masks) / sizeof(input_masks[0]); ++i) {
+        input_ink(e, input_masks[i]);
+        rectangle(e, 150u + 20u * (i - 4u), 144, 12, 32, 3, INK);
     }
 }
 
