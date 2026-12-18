@@ -65,12 +65,22 @@ stage_done probe-run
 echo 'Stage frontend-start'
 Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp 3>"$scratch/display" >"$scratch/xvfb.log" 2>&1 &
 xvfb=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ ! -s "$scratch/display" ] || break
-    kill -0 "$xvfb" 2>/dev/null || { cat "$scratch/xvfb.log"; exit 1; }
+# A loaded runner can take several seconds to start the virtual display.
+tries=0
+while [ ! -s "$scratch/display" ] && [ "$tries" -lt 100 ]; do
+    kill -0 "$xvfb" 2>/dev/null || {
+        echo 'The virtual display exited before it was ready' >&2
+        cat "$scratch/xvfb.log"
+        exit 1
+    }
     sleep 0.1
+    tries=$((tries + 1))
 done
-[ -s "$scratch/display" ] || { cat "$scratch/xvfb.log"; exit 1; }
+[ -s "$scratch/display" ] || {
+    echo 'The virtual display was not ready after 10 seconds' >&2
+    cat "$scratch/xvfb.log"
+    exit 1
+}
 DISPLAY=":$(cat "$scratch/display")"
 export DISPLAY
 export XDG_RUNTIME_DIR="$scratch/runtime"
