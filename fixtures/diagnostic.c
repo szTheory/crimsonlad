@@ -128,7 +128,7 @@ static void setup(emitter *e, uint8_t repeat)
     rectangle(e, 64, 48, 32, 32, 1, INVERT);
     constant(e, INK, UINT32_C(0xaaaaaaaa));
     rectangle(e, 96, 48, 32, 32, 2, INK);
-    rectangle(e, 180, 96, 16, 16, 3, GENERATION);
+    rectangle(e, 352, 16, 16, 16, 3, GENERATION);
 
     register_write(e, STORE_HALF, VIP, 0x2e, repeat);
     register_write(e, STORE_HALF, VIP, 0x24, 40);
@@ -178,23 +178,53 @@ static void update_tone(emitter *e)
     patch_branch(e, unchanged, e->at, BE);
 }
 
+static void input_ink(emitter *e, uint16_t mask)
+{
+    const bool high = mask > 0xff;
+    const unsigned value = high ? (unsigned)(mask >> 8) : (unsigned)mask;
+    constant(e, INK, UINT32_C(0x55555555));
+    long_op(e, ANDI, high ? PAD_HI : PAD_LO, TEMP, value);
+    const size_t idle = e->at;
+    emit(e, 0);
+    short_op(e, MOV, INVERT, INK);
+    patch_branch(e, idle, e->at, BE);
+}
+
+static void draw_dpad(emitter *e)
+{
+    /* Four large arrows in a D-pad cross, each built from 16-row bands. */
+    input_ink(e, 0x0800); /* Left D-pad up. */
+    rectangle(e, 52, 80, 32, 16, 3, INK);
+    rectangle(e, 58, 96, 20, 16, 3, INK);
+    rectangle(e, 64, 112, 8, 16, 3, INK);
+
+    input_ink(e, 0x0400); /* Down. */
+    rectangle(e, 64, 160, 8, 16, 3, INK);
+    rectangle(e, 58, 176, 20, 16, 3, INK);
+    rectangle(e, 52, 192, 32, 16, 3, INK);
+
+    input_ink(e, 0x0200); /* Left. */
+    rectangle(e, 0, 144, 16, 16, 3, INK);
+    rectangle(e, 16, 128, 16, 48, 3, INK);
+    rectangle(e, 32, 112, 16, 80, 3, INK);
+
+    input_ink(e, 0x0100); /* Right. */
+    rectangle(e, 128, 144, 16, 16, 3, INK);
+    rectangle(e, 112, 128, 16, 48, 3, INK);
+    rectangle(e, 96, 112, 16, 80, 3, INK);
+}
+
 static void draw_inputs(emitter *e)
 {
-    /* Left D-pad, right D-pad, buttons. Each direction occupies its own cell. */
+    /* The left D-pad is the cross above; right D-pad and buttons are cells. */
     static const uint16_t masks[] = {
-        0x0800, 0x0400, 0x0200, 0x0100, 0x0040, 0x8000, 0x4000,
-        0x0080, 0x0004, 0x0008, 0x0020, 0x0010, 0x2000, 0x1000
+        0x0040, 0x8000, 0x4000, 0x0080, 0x0004,
+        0x0008, 0x0020, 0x0010, 0x2000, 0x1000
     };
+    draw_dpad(e);
     for (unsigned i = 0; i < sizeof(masks) / sizeof(masks[0]); ++i) {
-        const bool high = masks[i] > 0xff;
-        const unsigned mask = high ? masks[i] >> 8 : masks[i];
-        constant(e, INK, UINT32_C(0x55555555));
-        long_op(e, ANDI, high ? PAD_HI : PAD_LO, TEMP, mask);
-        const size_t idle = e->at;
-        emit(e, 0);
-        short_op(e, MOV, INVERT, INK);
-        patch_branch(e, idle, e->at, BE);
-        rectangle(e, 54u + 20u * i, 144, 12, 32, 3, INK);
+        input_ink(e, masks[i]);
+        rectangle(e, 150u + 20u * i, 144, 12, 32, 3, INK);
     }
 }
 
@@ -213,7 +243,7 @@ bool cl_make_diagnostic(uint8_t rom[static CL_DIAGNOSTIC_SIZE], uint8_t repeat)
     update_tone(&e);
     draw_inputs(&e);
     long_op(&e, ADDI, GENERATION, GENERATION, 0x101);
-    rectangle(&e, 180, 96, 16, 16, 3, GENERATION);
+    rectangle(&e, 352, 16, 16, 16, 3, GENERATION);
     jump(&e, frame_loop);
 
     memcpy(rom + TITLE_OFFSET, "CRIMSONLAD PULSE", 16);

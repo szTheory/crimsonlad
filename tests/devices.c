@@ -22,7 +22,7 @@ static eye_sample sample_eye(const cl_vip *vip, cl_eye eye)
         .right_marker = cl_eye_pixel(vip, eye, 96, 48)
     };
     for (unsigned y = 0; y < 16; ++y)
-        result.generation |= (uint32_t)cl_eye_pixel(vip, eye, 180, 96 + y) << (2u * y);
+        result.generation |= (uint32_t)cl_eye_pixel(vip, eye, 352, 16 + y) << (2u * y);
     return result;
 }
 
@@ -82,6 +82,20 @@ static void check_audio(cl_vsu *vsu, bool audible)
         assert(!positive && !negative);
 }
 
+static void cell_point(unsigned cell, unsigned *x, unsigned *y)
+{
+    /* The left D-pad is a cross of arrows; the other ten are cells in a row. */
+    static const unsigned arrow_x[] = { 60, 60, 8, 136 };
+    static const unsigned arrow_y[] = { 90, 200, 150, 150 };
+    if (cell < 4) {
+        *x = arrow_x[cell];
+        *y = arrow_y[cell];
+    } else {
+        *x = 150u + 20u * (cell - 4u);
+        *y = 144;
+    }
+}
+
 static void check_input_audio(cl_machine *m, uint8_t rom[static CL_DIAGNOSTIC_SIZE])
 {
     static const uint16_t inputs[] = {
@@ -102,9 +116,10 @@ static void check_input_audio(cl_machine *m, uint8_t rom[static CL_DIAGNOSTIC_SI
         assert(m->wram[0] == ((inputs[i] & 255u) | 2u));
         assert(m->wram[1] == (inputs[i] >> 8));
         for (unsigned cell = 0; cell < sizeof(inputs) / sizeof(inputs[0]); ++cell) {
-            const unsigned x = 54u + cell * 20u;
-            assert(cl_eye_pixel(&m->devices.vip, CL_EYE_LEFT, x, 144) == (cell == i ? 3u : 1u));
-            assert(cl_eye_pixel(&m->devices.vip, CL_EYE_RIGHT, x, 144) == (cell == i ? 3u : 1u));
+            unsigned x, y;
+            cell_point(cell, &x, &y);
+            assert(cl_eye_pixel(&m->devices.vip, CL_EYE_LEFT, x, y) == (cell == i ? 3u : 1u));
+            assert(cl_eye_pixel(&m->devices.vip, CL_EYE_RIGHT, x, y) == (cell == i ? 3u : 1u));
         }
         check_audio(&m->devices.vsu, true);
     }

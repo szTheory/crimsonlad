@@ -106,8 +106,8 @@ static void host_video(const void *data, unsigned width, unsigned height, size_t
 {
     assert(data != NULL && width == 384 && height == 224 && pitch == 384 * sizeof(uint32_t));
     locator = pixel(data, pitch, 64, 48);
-    left_cell = pixel(data, pitch, 54, 144);
-    right_cell = pixel(data, pitch, 174, 144);
+    left_cell = pixel(data, pitch, 60, 90);
+    right_cell = pixel(data, pitch, 190, 144);
     ++video_frames;
 }
 

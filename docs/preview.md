@@ -2,8 +2,10 @@
 
 This Linux x86-64 preview runs the included original Virtual Boy diagnostic in
 RetroArch. The diagnostic presents the left eye in red. The static rectangle
-and a changing center marker show that the cartridge is running. Press a
-control to brighten its cell in the bottom row and hear a tone while held.
+and a small marker in the top-right corner show that the cartridge is running.
+The left D-pad is a cross of four large arrows; the right D-pad and the
+buttons are cells in a row below. Press a control to brighten its arrow or
+cell and hear a tone while held.
 
 ## Run the preview
 
@@ -24,9 +26,10 @@ the matching `.info` file in **Core Info**. Use **Load Core** and select
 | Right stick | Right D-pad |
 | A, B, L, R, Start, Select | Corresponding guest buttons |
 
-From left to right the cells are left pad up, down, left and right, then
-right pad up, down, left and right, then A, B, L, R, Select and Start.
-Use RetroArch's configured quit controls to leave the preview.
+The left D-pad is the cross of arrows on the left. From left to right the
+remaining cells are right pad up, down, left and right, then A, B, L, R,
+Select and Start. Use RetroArch's configured quit controls to leave the
+preview.
 
 ## Picture and sound
 
@@ -46,7 +49,7 @@ keeps the last picture and shows one message with the reason and guest address.
 
 The installed Linux smoke launches the release archive's core and cartridge
 in RetroArch on a virtual X11 display. It checks that the locator renders
-and that a simulated key changes and restores the expected control cell.
+and that a simulated key changes and restores the expected D-pad arrow.
 A separate consumer of the installed module checks the video/input/PCM
 callbacks and two independent pad mappings. The same consumer runs authored
 witness cartridges against the installed module, covering display status,
