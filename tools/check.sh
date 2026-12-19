@@ -54,19 +54,6 @@ mkdir -p "$repo"
     git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m clean
     expect_tree_pass "$tree_check" --index
     expect_tree_pass "$tree_check" --history HEAD
-    mkdir -p .planning
-    printf '%s\n' probe >.planning/probe
-    git add -f .planning/probe
-    expect_tree_refusal 1 \
-        'Public Git contains a reserved private path (.planning, .local or .gsd).' \
-        "$tree_check" --index
-    git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m plant
-    git rm -q .planning/probe
-    git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m remove
-    expect_tree_refusal 1 \
-        'Public Git contains a reserved private path (.planning, .local or .gsd).' \
-        "$tree_check" --history HEAD
-    expect_tree_pass "$tree_check" --index
     expect_tree_refusal 2 'Usage:' "$tree_check"
     expect_tree_refusal 2 'Usage:' "$tree_check" --index extra
     expect_tree_refusal 2 'Usage:' "$tree_check" --history
@@ -83,22 +70,53 @@ git clone -q --depth 1 "file://$repo" "$scratch/shallow"
 )
 printf '%s\n' 'Public-tree controls passed'
 
+# Each reserved component, including an uppercase spelling that proves the
+# pathspec's case-insensitivity, is refused in the index and in history. A
+# fresh scratch repository per component keeps one planted path out of the
+# next component's history.
+reserved_message='Public Git contains a reserved private path (.planning, .local or .gsd).'
+expect_reserved_refusal() {
+    reserved_path=$1
+    reserved_repo=$scratch/reserved-$2
+    mkdir -p "$reserved_repo"
+    (
+        cd "$reserved_repo"
+        git -c init.defaultBranch=main init -q
+        git config user.name crimsonlad-check
+        at=$(printf '%s' '@')
+        git config user.email "crimsonlad-check${at}example.invalid"
+        printf '%s\n' clean >tracked.txt
+        git add tracked.txt
+        git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m clean
+        mkdir -p "$(dirname "$reserved_path")"
+        printf '%s\n' probe >"$reserved_path"
+        git add -f "$reserved_path"
+        expect_tree_refusal 1 "$reserved_message" "$tree_check" --index
+        git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m plant
+        git rm -q "$reserved_path"
+        git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m remove
+        expect_tree_refusal 1 "$reserved_message" "$tree_check" --history HEAD
+        expect_tree_pass "$tree_check" --index
+    )
+}
+expect_reserved_refusal .planning/probe planning
+expect_reserved_refusal .LOCAL/probe local
+expect_reserved_refusal .Gsd/probe gsd
+printf '%s\n' 'Public-tree reserved-path controls passed'
+
 # The content scan must refuse planted home paths, addresses, key patterns and
 # ROM or save names, accept a clean file, and error when given no file. The
 # canonical run scans every tracked file and reports the authored allowlist
 # matches only.
 content_scan=$(pwd)/tools/check-content.sh
-tracked=$(git ls-files) || exit 1
-if printf '%s\n' "$tracked" | grep -q '[[:space:]]'; then
-    printf '%s\n' 'A tracked path contains whitespace' >&2
-    exit 1
-fi
-(
-    set -f
-    set -- $tracked
-    set +f
-    "$content_scan" "$@"
-) >"$scratch/content-clean.log" 2>&1 || {
+# Enumerate NUL-separated so a name Git would C-quote (non-ASCII or control
+# bytes) still reaches the scan as one argument instead of being skipped.
+tracked_files=$scratch/tracked-files
+git ls-files -z >"$tracked_files" || exit 1
+scan_tracked() {
+    xargs -0 "$content_scan"
+}
+scan_tracked <"$tracked_files" >"$scratch/content-clean.log" 2>&1 || {
     cat "$scratch/content-clean.log" >&2
     printf '%s\n' 'Content scan refused a tracked file' >&2
     exit 1
@@ -130,12 +148,7 @@ if ! grep -q '^export LC_ALL=C$' tools/check-content.sh; then
     exit 1
 fi
 git status --porcelain >"$scratch/status-before"
-(
-    set -f
-    set -- $tracked
-    set +f
-    "$content_scan" "$@"
-) >"$scratch/content-clean-2.log" 2>&1 || {
+scan_tracked <"$tracked_files" >"$scratch/content-clean-2.log" 2>&1 || {
     cat "$scratch/content-clean-2.log" >&2
     printf '%s\n' 'Content scan refused a tracked file on the second run' >&2
     exit 1
@@ -146,13 +159,29 @@ if ! cmp -s "$scratch/content-clean.log" "$scratch/content-clean-2.log" ||
     printf '%s\n' 'Content scan is not idempotent or wrote a file' >&2
     exit 1
 fi
-# A tracked name containing a glob metacharacter must arrive as one argument.
+# The planted markers are built from parts so this file holds no literal
+# match, and a refusal must never repeat them.
+at=$(printf '%s' '@')
+slash=$(printf '%s' '/')
+dash5=$(printf '%s' '-----')
+space=$(printf '%s' ' ')
+token_tail=$(printf '%036d' 0)
+home_marker="${slash}Users${slash}planted-home-marker"
+email_marker="planted-email-marker${at}example.com"
+key_marker="${dash5}BEGIN PRIVATE KEY${dash5}"
+
+# A tracked name containing a glob metacharacter must arrive as one argument,
+# and the scan must actually read it: the glob-named file holds a home path.
+# A scratch copy of the scanner with an empty allowlist keeps this control
+# independent of the repository's own allowlist.
 args_repo=$scratch/content-args
-mkdir -p "$args_repo"
+mkdir -p "$args_repo/tools"
+cp tools/check-content.sh "$args_repo/tools/check-content.sh"
+printf '%s\n' '# file class reason' >"$args_repo/tools/check-content.allow"
 (
     cd "$args_repo"
     git -c init.defaultBranch=main init -q
-    printf '%s\n' clean >'star*.txt'
+    printf '%s\n' "$home_marker" >'star*.txt'
     git add -- 'star*.txt'
     printf '%s\n' one >star-one.txt
     printf '%s\n' two >star-two.txt
@@ -163,20 +192,24 @@ mkdir -p "$args_repo"
         printf '%s\n' "Content scan argument control saw $# arguments, expected 1" >&2
         exit 1
     fi
-    "$content_scan" "$@"
+    status=0
+    ./tools/check-content.sh "$@" >"$scratch/content-args.log" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] || ! grep -qE ':home-path$' "$scratch/content-args.log"; then
+        cat "$scratch/content-args.log" >&2
+        printf '%s\n' 'Content scan did not refuse the glob-named file' >&2
+        exit 1
+    fi
+    if grep -qF -e "$home_marker" "$scratch/content-args.log"; then
+        cat "$scratch/content-args.log" >&2
+        printf '%s\n' 'Content scan printed the glob control marker' >&2
+        exit 1
+    fi
 )
 printf '%s\n' 'Content scan argument control passed'
 printf '%s\n' 'Content scan allowed matches reported'
 
-# Each content class gets its own planted input. The three content refusals
-# must not repeat the matched text, so the planted marker never reaches the
-# log. The markers are built from parts so this file holds no literal match.
-at=$(printf '%s' '@')
-slash=$(printf '%s' '/')
-dash5=$(printf '%s' '-----')
-home_marker="${slash}Users${slash}planted-home-marker"
-email_marker="planted-email-marker${at}example.com"
-key_marker="${dash5}BEGIN PRIVATE KEY${dash5}"
+# Each content class gets its own planted input. The content refusals must not
+# repeat the matched text, so the planted marker never reaches the log.
 expect_content_refusal() {
     class=$1
     file=$2
@@ -197,11 +230,43 @@ expect_content_refusal() {
 printf '%s\n' "$home_marker" >"$scratch/planted-home.txt"
 printf '%s\n' "$email_marker" >"$scratch/planted-address.txt"
 printf '%s\n' "$key_marker" >"$scratch/planted-secret.txt"
-: >"$scratch/planted-cart.vb"
 expect_content_refusal home-path "$scratch/planted-home.txt" "$home_marker"
 expect_content_refusal email "$scratch/planted-address.txt" "$email_marker"
 expect_content_refusal key "$scratch/planted-secret.txt" "$key_marker"
-expect_content_refusal rom-name "$scratch/planted-cart.vb"
+# A match after a NUL byte must still be found: -a forces text matching so a
+# binary file cannot hide a secret.
+printf '\000%s\n' "$home_marker" >"$scratch/planted-binary.txt"
+expect_content_refusal home-path "$scratch/planted-binary.txt" "$home_marker"
+# Every key alternative gets its own planted input.
+pgp_marker="${dash5}BEGIN PGP PRIVATE KEY BLOCK${dash5}"
+ssh_marker="ssh-rsa${space}AAAA${token_tail}"
+akia_marker="AKIA$(printf '%016d' 0)"
+ghp_marker="ghp_${token_tail}"
+gho_marker="gho_${token_tail}"
+pat_marker="github_pat_${token_tail}"
+sk_marker="sk-${token_tail}"
+xox_marker="xoxb-${token_tail}"
+printf '%s\n' "$pgp_marker" >"$scratch/planted-pgp.txt"
+printf '%s\n' "$ssh_marker" >"$scratch/planted-ssh.txt"
+printf '%s\n' "$akia_marker" >"$scratch/planted-akia.txt"
+printf '%s\n' "$ghp_marker" >"$scratch/planted-ghp.txt"
+printf '%s\n' "$gho_marker" >"$scratch/planted-gho.txt"
+printf '%s\n' "$pat_marker" >"$scratch/planted-pat.txt"
+printf '%s\n' "$sk_marker" >"$scratch/planted-sk.txt"
+printf '%s\n' "$xox_marker" >"$scratch/planted-xox.txt"
+expect_content_refusal key "$scratch/planted-pgp.txt" "$pgp_marker"
+expect_content_refusal key "$scratch/planted-ssh.txt" "$ssh_marker"
+expect_content_refusal key "$scratch/planted-akia.txt" "$akia_marker"
+expect_content_refusal key "$scratch/planted-ghp.txt" "$ghp_marker"
+expect_content_refusal key "$scratch/planted-gho.txt" "$gho_marker"
+expect_content_refusal key "$scratch/planted-pat.txt" "$pat_marker"
+expect_content_refusal key "$scratch/planted-sk.txt" "$sk_marker"
+expect_content_refusal key "$scratch/planted-xox.txt" "$xox_marker"
+# Every ROM or save extension gets its own planted name.
+for extension in vb vboy rom zip 7z sav srm state; do
+    : >"$scratch/planted-cart.$extension"
+    expect_content_refusal rom-name "$scratch/planted-cart.$extension"
+done
 printf '%s\n' 'clean content' >"$scratch/clean.txt"
 status=0
 "$content_scan" "$scratch/clean.txt" >"$scratch/content.log" 2>&1 || status=$?
@@ -623,14 +688,14 @@ require_analyzer_list() {
     fi
 }
 source_coverage_ok() {
-    list=$1
-    tracked="$scratch/analyzer-tracked"
+    analyzer_list=$1
+    analyzer_tracked=$scratch/analyzer-tracked
     if ! git ls-files -- ':(glob)src/*.c' ':(glob)fixtures/*.c' ':(glob)tools/*.c' \
-        >"$tracked"; then
+        >"$analyzer_tracked"; then
         return 1
     fi
-    LC_ALL=C sort "$tracked" >"$scratch/analyzer-tracked-sorted"
-    LC_ALL=C sort "$list" >"$scratch/analyzer-list-sorted"
+    LC_ALL=C sort "$analyzer_tracked" >"$scratch/analyzer-tracked-sorted"
+    LC_ALL=C sort "$analyzer_list" >"$scratch/analyzer-list-sorted"
     cmp -s "$scratch/analyzer-tracked-sorted" "$scratch/analyzer-list-sorted"
 }
 list_analyzer_sources src/*.c fixtures/*.c tools/*.c >"$scratch/analyzer-sources" || exit 1
@@ -689,19 +754,19 @@ printf '%s\n' 'int main(void)' '{' '    int x = 1;' '    return x - 1;' '}' \
 expect_analyzer_run() {
     want=$1
     token=$2
-    file=$3
+    analyzer_file=$3
     shift 3
     status=0
     case $analyzer in
         clang) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
-                   "$file" -o "$scratch/analysis.plist" \
+                   "$analyzer_file" -o "$scratch/analysis.plist" \
                    >"$scratch/analyzer.log" 2>&1 || status=$? ;;
-        gcc) "$compiler" "$@" -fanalyzer -c "$file" -o "$scratch/analysis.o" \
+        gcc) "$compiler" "$@" -fanalyzer -c "$analyzer_file" -o "$scratch/analysis.o" \
                    >"$scratch/analyzer.log" 2>&1 || status=$? ;;
     esac
     if [ "$status" -ne "$want" ]; then
         cat "$scratch/analyzer.log" >&2
-        printf '%s\n' "Analyzer exited $status, expected $want for $file" >&2
+        printf '%s\n' "Analyzer exited $status, expected $want for $analyzer_file" >&2
         exit 1
     fi
     if [ -n "$token" ] && ! grep -qF "$token" "$scratch/analyzer.log"; then
