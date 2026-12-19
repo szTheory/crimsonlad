@@ -668,10 +668,59 @@ static void check_audio_batch(void)
     assert(!stream_matches(reference_stream, reference_count));
     stop_stream();
     retro_unload_game();
+    puts("Libretro audio batch partial delivery passed");
+
+    /* Zero-first: the host refuses the first batch, so nothing is delivered. */
+    load_diagnostic();
+    control_active[0] = true;
+    reset_stream();
+    host_audio_mode = AUDIO_ZERO_FIRST;
+    retro_run();
+    assert(stream_count == 0);
+    assert(audio_batch_calls == 1);
+    stop_stream();
+    retro_unload_game();
+
+    /* Zero-after: one 7-frame batch, then no replay on the next run. */
+    load_diagnostic();
+    control_active[0] = true;
+    reset_stream();
+    host_audio_mode = AUDIO_ZERO_AFTER;
+    retro_run();
+    const size_t delivered = stream_count;
+    assert(delivered == 7u);
+    retro_run();
+    assert(stream_count == delivered);
+    stop_stream();
+    retro_unload_game();
+
+    /* Over-return: the adapter refuses the oversized count without underflow. */
+    load_diagnostic();
+    control_active[0] = true;
+    reset_stream();
+    host_audio_mode = AUDIO_OVERRETURN;
+    retro_run();
+    assert(stream_count == 0);
+    assert(audio_batch_calls == 1);
+    retro_run();
+    assert(stream_count > 0);
+    stop_stream();
+    retro_unload_game();
+
+    /* Drop-record: acknowledging a frame without recording it fails. */
+    load_diagnostic();
+    control_active[0] = true;
+    reset_stream();
+    host_audio_mode = AUDIO_DROP_RECORD;
+    retro_run();
+    retro_run();
+    assert(!stream_matches(reference_stream, reference_count));
+    stop_stream();
+    retro_unload_game();
 
     host_audio_mode = AUDIO_FULL;
     control_active[0] = false;
-    puts("Libretro audio batch partial delivery passed");
+    puts("Libretro audio batch stop controls passed");
 }
 
 /* Guest time over host time for a drawing program under the default option.
