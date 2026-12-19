@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#define _POSIX_C_SOURCE 200809L
 #include "diagnostic.h"
 #include "libretro.h"
 #include "shr-witness.h"
@@ -74,6 +75,13 @@ static unsigned messages_shown;
 static char last_message[sizeof(last_stop)];
 static unsigned last_message_frames;
 static bool messages_refused;
+
+/* The slow-host control: a bounded spin in the witness video callback makes a
+   run measurably slower without changing what it does. */
+static bool slow_host;
+static volatile uint32_t slow_sink;
+/* The last margin run's core CPU seconds per guest second. Printed, never gated. */
+static double last_cpu_ratio;
 
 #define AVERAGE_KEY "crimsonlad_frame_average"
 
@@ -182,6 +190,10 @@ static void host_witness_video(const void *data, unsigned width, unsigned height
     for (unsigned i = 0; i < CL_WITNESS_CELLS; ++i)
         witness_cells[i] = pixel(data, pitch, CL_WITNESS_CELL_X(i) + 2, CL_WITNESS_CELL_Y + 2);
     memcpy(witness_image, data, sizeof(witness_image));
+    if (slow_host) {
+        for (unsigned i = 0; i < 5000000u; ++i)
+            slow_sink += i;
+    }
     ++video_frames;
 }
 
@@ -787,23 +799,43 @@ static void check_one_call_input(void)
 /* Guest time over host time for a drawing program under the default option.
  * The floor is chosen and applies to the installed probe only, which is given a
  * cartridge path and is always an optimized, unsanitized build. */
-static bool check_margin(bool enforce)
+static bool check_margin(bool enforce, bool slow)
 {
     const unsigned timed_frames = 150; /* Three guest seconds. */
     option_supported = false;
     load_witness(CL_WITNESS_BUFFERS, CL_WITNESS_POSITIVE);
     struct timespec start, end;
+#if defined(CLOCK_PROCESS_CPUTIME_ID)
+    struct timespec cpu_start, cpu_end;
+    assert(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu_start) == 0);
+#else
+    const clock_t cpu_start = clock();
+#endif
+    slow_host = slow;
     assert(timespec_get(&start, TIME_UTC) == TIME_UTC);
     for (unsigned i = 0; i < timed_frames; ++i)
         retro_run();
     assert(timespec_get(&end, TIME_UTC) == TIME_UTC);
+#if defined(CLOCK_PROCESS_CPUTIME_ID)
+    assert(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu_end) == 0);
+    const double cpu_seconds = (double)(cpu_end.tv_sec - cpu_start.tv_sec) +
+                               (double)(cpu_end.tv_nsec - cpu_start.tv_nsec) / 1e9;
+#else
+    const double cpu_seconds = (double)(clock() - cpu_start) / (double)CLOCKS_PER_SEC;
+#endif
+    slow_host = false;
     assert(stop_messages == 0);
     retro_unload_game();
     const double elapsed = (double)(end.tv_sec - start.tv_sec) +
                            (double)(end.tv_nsec - start.tv_nsec) / 1e9;
     assert(elapsed > 0);
     const double margin = timed_frames / 50.0 / elapsed;
+    const double guest_seconds = (double)timed_frames / 50.0;
+    last_cpu_ratio = cpu_seconds / guest_seconds;
     printf("Real-time margin: %.1fx\n", margin);
+    printf("Core CPU seconds per guest second: %.3f\n", last_cpu_ratio);
+    /* The CPU figure is evidence only: never compared to a threshold. The
+       only gate remains the wall-margin floor below. */
     if (enforce && margin < 1.0) {
         fputs("Core runs slower than real time\n", stderr);
         return false;
@@ -904,7 +936,11 @@ int main(int argc, char **argv)
     check_audio_batch();
     check_reload_silence();
     check_one_call_input();
-    const bool fast_enough = check_margin(argc == 2);
+    const bool fast_enough = check_margin(argc == 2, false);
+    const double normal_cpu = last_cpu_ratio;
+    const bool slow_ok = check_margin(false, true);
+    assert(slow_ok && last_cpu_ratio > normal_cpu);
+    puts("Libretro CPU time reporting passed");
     retro_deinit();
     return fast_enough ? 0 : 1;
 }
