@@ -46,6 +46,12 @@ configuring branch protection. Review staged content and package contents as
 well, since a path check cannot recognize private material copied to an
 ordinary source file or log. Use explicit package inputs.
 
+`tools/check.sh` runs `tools/check-content.sh` over every tracked file. The
+scan refuses home paths, email addresses, private-key or token patterns and
+ROM or save names, and prints only the file, line and class. The two authored
+home-path matches are listed with reasons in `tools/check-content.allow`; an
+entry that no longer matches fails the gate.
+
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
 

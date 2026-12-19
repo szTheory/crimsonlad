@@ -168,6 +168,85 @@ mkdir -p "$args_repo"
 printf '%s\n' 'Content scan argument control passed'
 printf '%s\n' 'Content scan allowed matches reported'
 
+# Each content class gets its own planted input. The three content refusals
+# must not repeat the matched text, so the planted marker never reaches the
+# log. The markers are built from parts so this file holds no literal match.
+at=$(printf '%s' '@')
+slash=$(printf '%s' '/')
+dash5=$(printf '%s' '-----')
+home_marker="${slash}Users${slash}planted-home-marker"
+email_marker="planted-email-marker${at}example.com"
+key_marker="${dash5}BEGIN PRIVATE KEY${dash5}"
+expect_content_refusal() {
+    class=$1
+    file=$2
+    marker=${3:-}
+    status=0
+    "$content_scan" "$file" >"$scratch/content.log" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || ! grep -qE ":$class\$" "$scratch/content.log"; then
+        cat "$scratch/content.log" >&2
+        printf '%s\n' "Content scan did not refuse $class: $file" >&2
+        exit 1
+    fi
+    if [ -n "$marker" ] && grep -qF -e "$marker" "$scratch/content.log"; then
+        cat "$scratch/content.log" >&2
+        printf '%s\n' "Content scan printed the $class marker" >&2
+        exit 1
+    fi
+}
+printf '%s\n' "$home_marker" >"$scratch/planted-home.txt"
+printf '%s\n' "$email_marker" >"$scratch/planted-address.txt"
+printf '%s\n' "$key_marker" >"$scratch/planted-secret.txt"
+: >"$scratch/planted-cart.vb"
+expect_content_refusal home-path "$scratch/planted-home.txt" "$home_marker"
+expect_content_refusal email "$scratch/planted-address.txt" "$email_marker"
+expect_content_refusal key "$scratch/planted-secret.txt" "$key_marker"
+expect_content_refusal rom-name "$scratch/planted-cart.vb"
+printf '%s\n' 'clean content' >"$scratch/clean.txt"
+status=0
+"$content_scan" "$scratch/clean.txt" >"$scratch/content.log" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+    cat "$scratch/content.log" >&2
+    printf '%s\n' 'Content scan refused a clean file' >&2
+    exit 1
+fi
+status=0
+"$content_scan" >"$scratch/content.log" 2>&1 || status=$?
+if [ "$status" -ne 2 ] || ! grep -q 'usage:' "$scratch/content.log"; then
+    cat "$scratch/content.log" >&2
+    printf '%s\n' "Content scan with no arguments exited $status, expected 2" >&2
+    exit 1
+fi
+# The allowlist cannot rot: a missing entry refuses the authored match, and an
+# entry whose class no longer matches refuses itself.
+stale=$scratch/content-stale
+mkdir -p "$stale"
+cp tools/check-content.sh "$stale/check-content.sh"
+printf '%s\n' '# file class reason' \
+    'tools/check.sh home-path plants a host path to prove the ES-DE checker refuses it' \
+    >"$stale/check-content.allow"
+status=0
+sh "$stale/check-content.sh" tools/check-esde.c tools/check.sh \
+    >"$scratch/content.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -qE '^tools/check-esde\.c:[0-9]+:home-path$' "$scratch/content.log"; then
+    cat "$scratch/content.log" >&2
+    printf '%s\n' 'Content scan did not refuse a match missing from the allowlist' >&2
+    exit 1
+fi
+printf '%s\n' '# file class reason' \
+    'tools/check-esde.c email planted for the stale-entry control' \
+    'tools/check.sh home-path plants a host path to prove the ES-DE checker refuses it' \
+    >"$stale/check-content.allow"
+status=0
+sh "$stale/check-content.sh" tools/check-esde.c tools/check.sh \
+    >"$scratch/content.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -qF 'Stale allowlist entry: tools/check-esde.c email' "$scratch/content.log"; then
+    cat "$scratch/content.log" >&2
+    printf '%s\n' 'Content scan accepted a stale allowlist entry' >&2
+    exit 1
+fi
+printf '%s\n' 'Content scan controls refused'
+
 # The core source, info file and package guide must name the same version.
 versions_agree() {
     core=$(sed -n 's/^#define CORE_VERSION "\(.*\)"$/\1/p' "$1")
