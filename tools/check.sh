@@ -16,6 +16,73 @@ trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
 set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
     -Wstrict-prototypes -Isrc -Ifixtures -isystem third_party
 
+# The public-tree check must refuse a planted path in a scratch repository's
+# index and history, pass on a clean one, and refuse every ambiguous
+# invocation. The real repository's own calls above stay the passing case.
+tree_check=$(pwd)/tools/check-public-tree.sh
+expect_tree_pass() {
+    status=0
+    "$@" >"$scratch/tree.log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        cat "$scratch/tree.log" >&2
+        printf '%s\n' "Public-tree check exited $status, expected 0" >&2
+        exit 1
+    fi
+}
+expect_tree_refusal() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$@" >"$scratch/tree.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -qF "$message" "$scratch/tree.log"; then
+        cat "$scratch/tree.log" >&2
+        printf '%s\n' "Public-tree check exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+repo=$scratch/public-tree
+mkdir -p "$repo"
+(
+    cd "$repo"
+    git -c init.defaultBranch=main init -q
+    git config user.name crimsonlad-check
+    at=$(printf '%s' '@')
+    git config user.email "crimsonlad-check${at}example.invalid"
+    printf '%s\n' clean >tracked.txt
+    git add tracked.txt
+    git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m clean
+    expect_tree_pass "$tree_check" --index
+    expect_tree_pass "$tree_check" --history HEAD
+    mkdir -p .planning
+    printf '%s\n' probe >.planning/probe
+    git add -f .planning/probe
+    expect_tree_refusal 1 \
+        'Public Git contains a reserved private path (.planning, .local or .gsd).' \
+        "$tree_check" --index
+    git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m plant
+    git rm -q .planning/probe
+    git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m remove
+    expect_tree_refusal 1 \
+        'Public Git contains a reserved private path (.planning, .local or .gsd).' \
+        "$tree_check" --history HEAD
+    expect_tree_pass "$tree_check" --index
+    expect_tree_refusal 2 'Usage:' "$tree_check"
+    expect_tree_refusal 2 'Usage:' "$tree_check" --index extra
+    expect_tree_refusal 2 'Usage:' "$tree_check" --history
+    expect_tree_refusal 2 'Usage:' "$tree_check" --history HEAD extra
+    expect_tree_refusal 2 'Usage:' "$tree_check" --bogus
+    expect_tree_refusal 2 'Unknown revision:' "$tree_check" --history deadbeef
+)
+git clone -q --depth 1 "file://$repo" "$scratch/shallow"
+(
+    cd "$scratch/shallow"
+    expect_tree_refusal 1 'The public history check requires a full checkout.' \
+        "$tree_check" --history HEAD
+    expect_tree_pass "$tree_check" --index
+)
+printf '%s\n' 'Public-tree controls passed'
+
 # The core source, info file and package guide must name the same version.
 versions_agree() {
     core=$(sed -n 's/^#define CORE_VERSION "\(.*\)"$/\1/p' "$1")

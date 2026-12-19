@@ -4,17 +4,25 @@ set -eu
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
+usage() {
+    printf '%s\n' "Usage: $0 --index | --history <commit>" >&2
+    exit 2
+}
+
 case "${1:-}" in
-    --index) [ "$#" -eq 1 ] ;;
+    --index) [ "$#" -eq 1 ] || usage ;;
     --history)
-        [ "$#" -eq 2 ]
-        revision=$(git rev-parse --verify --end-of-options "$2^{commit}")
+        [ "$#" -eq 2 ] || usage
+        revision=$(git rev-parse --verify --end-of-options "$2^{commit}" 2>/dev/null) || {
+            printf '%s\n' "Unknown revision: $2" >&2
+            exit 2
+        }
         if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
             printf '%s\n' 'The public history check requires a full checkout.' >&2
             exit 1
         fi
         ;;
-    *) printf '%s\n' "Usage: $0 --index | --history <commit>" >&2; exit 2 ;;
+    *) usage ;;
 esac
 
 set -- "$@" ':(top,icase).planning' ':(top,icase).local' ':(top,icase).gsd'
