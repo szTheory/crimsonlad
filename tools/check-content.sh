@@ -14,13 +14,18 @@ if [ ! -f "$allow" ]; then
     exit 2
 fi
 
+# Matches go to a scratch file so the matched text never enters a shell
+# variable or the output; only the line number is read back.
+matches=$(mktemp "${TMPDIR:-/tmp}/check-content.XXXXXX") || exit 2
+trap 'rm -f -- "$matches"' EXIT HUP INT TERM
+
 # The four classes. A refusal prints only file, line and class; the matched
 # text never reaches the output.
 class_pattern() {
     case $1 in
-        home-path) printf '%s\n' '/(Users|home)/' ;;
+        home-path) printf '%s\n' '(^|[^[:alnum:]_])(/([Uu]sers|[Hh]ome|[Rr]oot))/|\\[Uu]sers\\' ;;
         email) printf '%s\n' '[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}' ;;
-        key) printf '%s\n' '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----|ssh-rsa[[:space:]]+AAAA|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}' ;;
+        key) printf '%s\n' '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|ssh-rsa[[:space:]]+AAAA|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]+' ;;
         *) return 1 ;;
     esac
 }
@@ -45,12 +50,24 @@ class_matches() {
             ;;
     esac
     pattern=$(class_pattern "$2") || return 1
-    grep -qE -e "$pattern" -- "$1"
+    # -a forces text matching so a NUL byte cannot hide a match.
+    grep -qaE -e "$pattern" -- "$1"
 }
 
 result=0
 for file in "$@"; do
-    [ -f "$file" ] || continue
+    # A tracked entry that is not a readable regular file would otherwise be
+    # skipped without a word. Refuse it so "not scanned" can never pass, and
+    # refuse a symlink rather than scanning its target and missing the link
+    # text, which can itself name a path.
+    if [ -L "$file" ]; then
+        printf '%s\n' "Could not scan symlink: $file" >&2
+        exit 2
+    fi
+    if [ ! -f "$file" ]; then
+        printf '%s\n' "Could not scan: $file" >&2
+        exit 2
+    fi
     case $file in
         *.vb|*.vboy|*.rom|*.zip|*.7z|*.sav|*.srm|*.state)
             if is_allowed "$file" rom-name; then
@@ -64,36 +81,37 @@ for file in "$@"; do
     for class in home-path email key; do
         pattern=$(class_pattern "$class")
         # A clean file makes grep exit 1, which is a pass, not a set -e exit.
-        if matches=$(grep -nE -e "$pattern" -- "$file"); then
-            while IFS= read -r match; do
-                line=${match%%:*}
+        status=0
+        grep -anE -e "$pattern" -- "$file" >"$matches" 2>/dev/null || status=$?
+        if [ "$status" -eq 0 ]; then
+            while IFS=: read -r line rest; do
+                [ -n "$line" ] || continue
                 if is_allowed "$file" "$class"; then
                     printf '%s\n' "allowed: $file:$line:$class"
                 else
                     printf '%s\n' "$file:$line:$class" >&2
                     result=1
                 fi
-            done <<EOF_MATCHES
-$matches
-EOF_MATCHES
-        else
-            grep_status=$?
-            if [ "$grep_status" -ne 1 ]; then
-                printf '%s\n' "Could not scan: $file" >&2
-                exit 2
-            fi
+            done <"$matches"
+        elif [ "$status" -ne 1 ]; then
+            printf '%s\n' "Could not scan: $file" >&2
+            exit 2
         fi
     done
 done
 
-# An allowlist entry whose file is scanned must still match, or the gate would
-# excuse a class the file no longer contains.
+# An allowlist entry whose file is missing, or whose scanned file no longer
+# matches, fails the gate, so the allowlist cannot rot silently.
 tab=$(printf '\t')
 entries=$(awk '!/^[[:space:]]*#/ && NF >= 2 { print $1 "\t" $2 }' "$allow")
 while IFS=$tab read -r entry_file entry_class; do
     [ -n "$entry_file" ] || continue
+    if [ ! -f "$entry_file" ]; then
+        printf '%s\n' "Stale allowlist entry: $entry_file $entry_class" >&2
+        result=1
+        continue
+    fi
     for scanned in "$@"; do
-        [ -f "$scanned" ] || continue
         [ "$scanned" = "$entry_file" ] || continue
         if ! class_matches "$entry_file" "$entry_class"; then
             printf '%s\n' "Stale allowlist entry: $entry_file $entry_class" >&2

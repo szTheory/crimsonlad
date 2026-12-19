@@ -48,9 +48,11 @@ ordinary source file or log. Use explicit package inputs.
 
 `tools/check.sh` runs `tools/check-content.sh` over every tracked file. The
 scan refuses home paths, email addresses, private-key or token patterns and
-ROM or save names, and prints only the file, line and class. The two authored
-home-path matches are listed with reasons in `tools/check-content.allow`; an
-entry that no longer matches fails the gate.
+ROM or save names, and prints only the file, line and class. A path that is
+not a readable regular file, such as a symlink, is refused rather than
+skipped. The two authored home-path matches are listed with reasons in
+`tools/check-content.allow`; an entry whose file is missing or whose scanned
+file no longer matches fails the gate.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
