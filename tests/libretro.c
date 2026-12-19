@@ -111,9 +111,10 @@ static void host_log(enum retro_log_level level, const char *format, ...)
     va_start(arguments, format);
     const int length = vsnprintf(line, sizeof(line), format, arguments);
     va_end(arguments);
-    assert(level <= RETRO_LOG_ERROR && length >= 0);
+    assert(level <= RETRO_LOG_ERROR && length >= 0 && (size_t)length < sizeof(line));
     if (strstr(line, " at PC=") != NULL) {
-        memcpy(last_stop, line, sizeof(last_stop));
+        /* Copy only the initialized prefix and its NUL, not the whole buffer. */
+        memcpy(last_stop, line, (size_t)length + 1u);
         ++stop_messages;
     }
 }
