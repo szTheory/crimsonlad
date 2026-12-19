@@ -61,6 +61,14 @@ jobs:
         working-directory: release
         run: |
           sha256sum -c crimsonlad-linux-x86_64.tar.gz.sha256
+          mkdir extracted
+          tar -xzf crimsonlad-linux-x86_64.tar.gz -C extracted
+          # The archive must carry exactly the members its own manifest lists.
+          (cd extracted && sha256sum -c FILES.sha256)
+          tar -tzf crimsonlad-linux-x86_64.tar.gz | sort > members
+          (cd extracted && { awk '{print $2}' FILES.sha256; printf 'FILES.sha256\n'; } | sort) > expected
+          cmp members expected
+          grep -Fx "display_version = \"${TAG#v}\"" extracted/crimsonlad_libretro.info
           tar -xOf crimsonlad-linux-x86_64.tar.gz BUILD.txt | grep -Fx "Source revision: $GITHUB_SHA"
           # Drafts have no tag yet, so look for one by name.
           names=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')

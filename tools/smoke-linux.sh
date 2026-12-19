@@ -38,8 +38,9 @@ mkdir -p "$stage" "$scratch/runtime" "$user/config" "$user/data" "$user/cache" "
 export HOME="$user" XDG_CONFIG_HOME="$user/config" XDG_DATA_HOME="$user/data" \
     XDG_CACHE_HOME="$user/cache" XDG_STATE_HOME="$user/state"
 chmod 700 "$scratch/runtime"
-printf '%s\n' BUILD.txt FILES.sha256 LIBRETRO-LICENSE.txt LICENSE README.md \
-    crimsonlad-diagnostic.vb crimsonlad_libretro.info crimsonlad_libretro.so > "$scratch/expected"
+printf '%s\n' BUILD.txt CrimsonLad.cfg FILES.sha256 LIBRETRO-LICENSE.txt LICENSE \
+    README.md crimsonlad-diagnostic.vb crimsonlad_libretro.info \
+    crimsonlad_libretro.so es_systems.xml > "$scratch/expected"
 tar -tzf "$archive" | sort > "$scratch/members"
 cmp "$scratch/expected" "$scratch/members"
 tar -xzf "$archive" -C "$stage"
@@ -49,6 +50,12 @@ tar -xzf "$archive" -C "$stage"
 )
 grep -Fx 'corename = "CrimsonLad"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'supported_extensions = "vb|vboy"' "$stage/crimsonlad_libretro.info"
+grep -Fx 'systemid = "virtualboy"' "$stage/crimsonlad_libretro.info"
+grep -Fx 'systemname = "Virtual Boy"' "$stage/crimsonlad_libretro.info"
+grep -Fx 'savestate = "false"' "$stage/crimsonlad_libretro.info"
+grep -Fx 'firmware_count = 0' "$stage/crimsonlad_libretro.info"
+grep -Fx 'input_enable_hotkey_btn = "nul"' "$stage/CrimsonLad.cfg"
+grep -Fx 'input_quit_gamepad_combo = "4"' "$stage/CrimsonLad.cfg"
 grep -Fx 'Platform: Linux x86-64' "$stage/BUILD.txt"
 stage_done unpack
 
@@ -116,9 +123,19 @@ CONFIG
 printf '%s = "%s"\n' savefile_directory "$user/saves" savestate_directory "$user/states" \
     system_directory "$user/system" screenshot_directory "$user/screenshots" \
     >> "$scratch/retroarch.cfg"
-timeout -k 2 30 retroarch -L "$stage/crimsonlad_libretro.so" \
-    --config "$scratch/retroarch.cfg" --verbose "$stage/crimsonlad-diagnostic.vb" \
-    > "$scratch/frontend.log" 2>&1 &
+# The launch comes from the shipped ES-DE command, not a copy of it, so a
+# template that stops matching the argv fails here.
+derive_launch() {
+    sed -n 's|.*<command label="CrimsonLad">\(.*\)</command>.*|\1|p' "$1" |
+        sed -e "s|%EMULATOR_RETROARCH%|retroarch --config $scratch/retroarch.cfg --verbose|g" \
+            -e "s|%CORE_RETROARCH%|$stage|g" \
+            -e "s|%ROM%|$stage/crimsonlad-diagnostic.vb|g"
+}
+launch=$(derive_launch "$stage/es_systems.xml")
+[ -n "$launch" ] || { echo 'The ES-DE file has no CrimsonLad command' >&2; exit 1; }
+# shellcheck disable=SC2086 # The command is a word list by design.
+set -- $launch
+timeout -k 2 30 "$@" > "$scratch/frontend.log" 2>&1 &
 frontend=$!
 if ! timeout 28 python3 tests/retroarch-display.py; then
     tail -60 "$scratch/frontend.log"
@@ -134,6 +151,21 @@ if [ "$status" -ne 0 ]; then
     exit "$status"
 fi
 stage_done frontend
+# The derivation is live: a template that names another core must produce a
+# different launch, and that launch must fail.
+sed 's|crimsonlad_libretro.so|absent_libretro.so|' "$stage/es_systems.xml" >"$scratch/absent.xml"
+mutated=$(derive_launch "$scratch/absent.xml")
+[ -n "$mutated" ] && [ "$mutated" != "$launch" ] ||
+    { echo 'The launch derivation ignored the shipped template' >&2; exit 1; }
+# shellcheck disable=SC2086 # The command is a word list by design.
+set -- $mutated
+timeout -k 2 15 "$@" >"$scratch/absent.log" 2>&1 || true
+if ! grep -qi 'fatal error\|failed to load' "$scratch/absent.log"; then
+    tail -20 "$scratch/absent.log"
+    echo 'A launch naming a missing core did not report a load failure' >&2
+    exit 1
+fi
+printf '%s\n' 'ES-DE launch template and missing-core control passed'
 (cd "$stage" && find . -mindepth 1 | sed 's|^\./||' | sort) > "$scratch/after"
 cmp "$scratch/expected" "$scratch/after" ||
     { echo 'The frontend changed the extracted package directory' >&2; exit 1; }

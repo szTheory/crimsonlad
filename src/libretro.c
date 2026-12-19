@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CORE_VERSION "0.2.0"
+#define CORE_VERSION "0.2.1"
 /* Frontends save this key in their config files, so it must not change. */
 #define AVERAGE_KEY "crimsonlad_frame_average"
 

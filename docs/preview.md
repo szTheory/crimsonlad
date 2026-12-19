@@ -1,13 +1,14 @@
-# CrimsonLad 0.2.0 preview
+# CrimsonLad 0.2.1 preview
 
 This Linux x86-64 preview runs the included original Virtual Boy diagnostic in
-RetroArch. The diagnostic presents the left eye in red. The static rectangle
-and a small marker in the top-right corner show that the cartridge is running.
-The left D-pad is a cross of four large arrows; the right D-pad and the
-buttons are cells in a row to the right. Press a control to brighten its
-arrow or cell and hear a tone while held.
+RetroArch. It can also launch from the normal Virtual Boy entry in ES-DE. The
+diagnostic presents the left eye in red. The static rectangle and a small
+marker in the top-right corner show that the cartridge is running. The left
+D-pad is a cross of four large arrows; the right D-pad and the buttons are
+cells in a row to the right. Press a control to brighten its arrow or cell and
+hear a tone while held.
 
-## Run the preview
+## Run the preview in RetroArch
 
 Verify the archive against the SHA-256 file from the same release, then extract
 it and run this command from the extracted directory.
@@ -16,9 +17,71 @@ it and run this command from the extracted directory.
 retroarch -L ./crimsonlad_libretro.so ./crimsonlad-diagnostic.vb
 ```
 
-For RetroArch's menus, put the shared library in its **Cores** directory and
-the matching `.info` file in **Core Info**. Use **Load Core** and select
-**Virtual Boy (CrimsonLad)**, then open the included `.vb` file.
+For RetroArch's menus, put the shared library in its **Cores** directory. The
+RetroArch Flatpak keeps that at
+`~/.var/app/org.libretro.RetroArch/config/retroarch/cores/`. The Flatpak's
+Core Info directory is read-only, so the `.info` file only appears in the menu
+after you repoint **Settings > Directory > Core Info** at a writable
+directory. The ES-DE route below does not need the `.info`.
+
+## Run from ES-DE on a Steam Deck
+
+The archive includes `es_systems.xml`, an original CrimsonLad configuration
+for ES-DE. It is Apache-2.0 like the rest of this project; no ES-DE or
+RetroArch file is copied or derived. The file values are functional
+identifiers from ES-DE's documented schema.
+
+1. Copy `crimsonlad_libretro.so` to
+   `~/.var/app/org.libretro.RetroArch/config/retroarch/cores/`.
+2. Put `.vb` or `.vboy` files in `~/ROMs/virtualboy/`.
+3. Copy `es_systems.xml` to `~/ES-DE/custom_systems/es_systems.xml`, creating
+   the directory if it does not exist.
+4. Restart ES-DE. The normal **Nintendo Virtual Boy** entry now launches
+   CrimsonLad first. The bundled Beetle VB and Mednafen commands stay
+   available as alternatives.
+5. If ES-DE still starts another core, clear a saved choice in **Other
+   settings > Alternative emulators**.
+
+If the core is missing, ES-DE reports that it could not find
+`CRIMSONLAD_LIBRETRO.SO` and lists the paths it searched in
+`~/ES-DE/logs/es_log.txt`.
+
+## Built-in Steam Deck controls
+
+RetroArch 1.22.2 on a Steam Deck ships no controller profile for the built-in
+pad. It logs `Steam Deck Controller (10462/4613) not configured, using
+fallback`, and the fallback map leaves the D-pad dead. Use one of these
+supported settings:
+
+- **Game Mode:** open RetroArch's **Settings > Input > RetroPad Binds > Port 1
+  Controls**, set **Device Reservation Type** to **Reserved** and **Reserved
+  Device** to **Steam Virtual Gamepad**.
+- **Or** disable Steam Input for RetroArch (Game Mode: Controller settings for
+  the app). The native pad is then mapped.
+
+In Desktop Mode, Steam's Desktop layout sends non-steam applications to mouse
+and keyboard. Use a gamepad layout or quit Steam.
+
+To quit with the controller, set **Settings > Input > Hotkeys > Quit Gamepad
+Combo** to Start + Select, then **Save Current Configuration**. The shipped
+CrimsonLad profile below sets this for this core only.
+
+### CrimsonLad-only controller profile
+
+The archive includes `CrimsonLad.cfg`. Copy it to
+`~/.var/app/org.libretro.RetroArch/config/retroarch/config/CrimsonLad/CrimsonLad.cfg`,
+creating the directory if it does not exist. RetroArch loads it only while the
+CrimsonLad core runs; the shared configuration and the controller profiles are
+unchanged.
+
+Select is a Virtual Boy button. If Select is also RetroArch's hotkey enable
+button, RetroArch hides it from the core after the five-frame hotkey block
+delay, so a held Select looks like a short press. The profile unbinds the
+hotkey enable button for this core only and sets the quit combo to Start +
+Select (RetroArch value 4), which RetroArch checks directly. The trade-off is
+that this core has no controller hotkey modifier; the quit combo still works.
+
+## Controller mapping
 
 | RetroPad | Virtual Boy |
 | --- | --- |
@@ -28,8 +91,7 @@ the matching `.info` file in **Core Info**. Use **Load Core** and select
 
 The left D-pad is the cross of arrows on the left. From left to right the
 remaining cells are right pad up, down, left and right, then A, B, L, R,
-Select and Start. Use RetroArch's configured quit controls to leave the
-preview.
+Select and Start.
 
 ## Picture and sound
 
@@ -47,18 +109,20 @@ keeps the last picture and shows one message with the reason and guest address.
 
 ## Verification scope
 
-The installed Linux smoke launches the release archive's core and cartridge
-in RetroArch on a virtual X11 display. It checks that the locator renders
-and that a simulated key changes and restores the expected D-pad arrow.
-A separate consumer of the installed module checks the video/input/PCM
-callbacks and two independent pad mappings. The same consumer runs authored
-witness cartridges against the installed module, covering display status,
-the interrupt stop, double and single buffer drawing, and storage and
-instructions. Those cartridges are not part of the package. The RetroArch run
-also captures the frontend's audio output and requires silence while idle and
-sound while a key is held. Sound was not heard on a real device. The included
-build information identifies the source revision and compiler.
+The package tests extract the archive, check every member and the functional
+`.info` fields, and launch the core from the shipped ES-DE command template in
+RetroArch on a virtual display. They check that the locator renders and that a
+simulated key changes and restores the expected D-pad arrow, and they fail
+when the template and the launch diverge or the template names a missing
+core. A separate consumer of the installed module checks the video, input and
+PCM callbacks and all four D-pad directions and six buttons. The same consumer
+runs authored witness cartridges against the installed module. Those
+cartridges are not part of the package. The RetroArch run also captures the
+frontend's audio output and requires silence while idle and sound while a key
+is held.
 
-This preview qualifies the bundled diagnostic. Commercial game
-compatibility, save states, physical controllers, optical stereo and Steam
-Deck ES-DE routing are outside its verified scope.
+The physical Deck pass, including the built-in pad and the quit chord, is
+recorded separately and is not claimed by these automated tests. Sound was not
+heard on a real device. Commercial game compatibility, save states, optical
+stereo and hosts other than Linux x86-64 are outside this preview's verified
+scope.

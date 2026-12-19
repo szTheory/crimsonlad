@@ -12,7 +12,6 @@
 #include <time.h>
 #include <unistd.h>
 
-static bool up;
 static bool analog_left;
 static unsigned video_frames;
 static unsigned input_polls;
@@ -21,6 +20,22 @@ static size_t nonzero_frames;
 static uint32_t locator;
 static uint32_t left_cell;
 static uint32_t right_cell;
+
+/* The ten RetroPad controls the diagnostic draws, in its cell order. */
+enum { CONTROL_COUNT = 10 };
+static const unsigned control_ids[CONTROL_COUNT] = {
+    RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN,
+    RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT,
+    RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B,
+    RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_START
+};
+static const struct { unsigned x, y; } control_at[CONTROL_COUNT] = {
+    {60, 120}, {60, 168}, {8, 152}, {136, 152}, {236, 160},
+    {256, 160}, {276, 160}, {296, 160}, {316, 160}, {336, 160}
+};
+static bool control_active[CONTROL_COUNT];
+static uint32_t control_pixels[CONTROL_COUNT];
 static uint32_t shr_marker[4];
 static uint32_t witness_cells[CL_WITNESS_CELLS];
 static uint32_t witness_image[384u * 224u];
@@ -108,6 +123,8 @@ static void host_video(const void *data, unsigned width, unsigned height, size_t
     locator = pixel(data, pitch, 64, 48);
     left_cell = pixel(data, pitch, 60, 120);
     right_cell = pixel(data, pitch, 190, 144);
+    for (unsigned i = 0; i < CONTROL_COUNT; ++i)
+        control_pixels[i] = pixel(data, pitch, control_at[i].x, control_at[i].y);
     ++video_frames;
 }
 
@@ -143,11 +160,17 @@ static size_t host_audio(const int16_t *samples, size_t frames)
 
 static void host_poll(void) { ++input_polls; }
 
+static int control_dead = -1;
+
 static int16_t host_input(unsigned port, unsigned device, unsigned index, unsigned id)
 {
     assert(port == 0);
-    if (device == RETRO_DEVICE_JOYPAD && id == RETRO_DEVICE_ID_JOYPAD_UP)
-        return (int16_t)up;
+    if (device == RETRO_DEVICE_JOYPAD) {
+        for (unsigned i = 0; i < CONTROL_COUNT; ++i)
+            if (id == control_ids[i] && control_active[i] && control_dead != (int)i)
+                return 1;
+        return 0;
+    }
     if (device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_RIGHT &&
         id == RETRO_DEVICE_ID_ANALOG_X && analog_left)
         return -20000;
@@ -158,6 +181,28 @@ static void run_pair(void)
 {
     retro_run();
     retro_run();
+}
+
+/* Hold each control and require its own indicator to light and every other
+   one to stay idle, then require the indicator to return. A host that drops
+   one control must make this fail. */
+static bool controls_respond(void)
+{
+    for (unsigned i = 0; i < CONTROL_COUNT; ++i) {
+        control_active[i] = true;
+        run_pair();
+        const bool lit = control_pixels[i] == 0xff2020;
+        bool others_idle = true;
+        for (unsigned j = 0; j < CONTROL_COUNT; ++j)
+            if (j != i && control_pixels[j] != 0x580000)
+                others_idle = false;
+        control_active[i] = false;
+        run_pair();
+        const bool idle = control_pixels[i] == 0x580000;
+        if (!lit || !others_idle || !idle)
+            return false;
+    }
+    return true;
 }
 
 static void load_witness(cl_witness_kind kind, cl_witness_variant variant)
@@ -564,14 +609,22 @@ int main(int argc, char **argv)
 
     game.size = 16;
     assert(!retro_load_game(&game));
-    up = true;
+    control_active[0] = true;
     run_pair();
     assert(left_cell == 0xff2020 && right_cell == 0x580000 && nonzero_frames != 0);
 
-    up = false;
+    control_active[0] = false;
     analog_left = true;
     run_pair();
     assert(left_cell == 0x580000 && right_cell == 0xff2020);
+
+    analog_left = false;
+    assert(controls_respond());
+    control_dead = 5;
+    assert(!controls_respond());
+    control_dead = -1;
+    assert(controls_respond());
+    puts("Libretro all four D-pad directions and six buttons passed with a dropped-control control");
 
     retro_set_controller_port_device(0, RETRO_DEVICE_NONE);
     run_pair();

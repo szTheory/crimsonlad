@@ -35,6 +35,45 @@ if versions_agree src/libretro.c "$scratch/other.info" docs/preview.md; then
 fi
 printf '%s\n' 'Version strings agree'
 
+# Every shell entry point must parse. A broken script must be refused.
+for script in tools/*.sh; do
+    sh -n "$script"
+done
+printf '%s\n' 'if true; then' >"$scratch/broken.sh"
+if sh -n "$scratch/broken.sh" 2>/dev/null; then
+    printf '%s\n' 'Shell syntax check accepted a broken script' >&2
+    exit 1
+fi
+printf '%s\n' 'Shell syntax passed'
+
+# The ES-DE custom system must name the packaged core, the ROM placeholder and
+# no host path. Each authored mutation must be refused on its own.
+"$compiler" "$@" tools/check-esde.c -o "$scratch/check-esde"
+"$scratch/check-esde" esde/es_systems.xml crimsonlad_libretro.so
+expect_esde_refusal() {
+    sed "$1" esde/es_systems.xml >"$scratch/es_systems.xml"
+    if cmp -s esde/es_systems.xml "$scratch/es_systems.xml"; then
+        printf '%s\n' "ES-DE control changed nothing: $1" >&2
+        exit 1
+    fi
+    if "$scratch/check-esde" "$scratch/es_systems.xml" crimsonlad_libretro.so \
+        >"$scratch/esde.log" 2>&1; then
+        cat "$scratch/esde.log" >&2
+        printf '%s\n' "ES-DE control was accepted: $1" >&2
+        exit 1
+    fi
+}
+expect_esde_refusal 's|<name>virtualboy</name>|<name>virtualboy_other</name>|'
+expect_esde_refusal 's|<command label="CrimsonLad">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/crimsonlad_libretro.so %ROM%</command>|<command label="CrimsonLad">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/crimsonlad_libretro.so</command>|'
+expect_esde_refusal 's|crimsonlad_libretro.so|absent_libretro.so|'
+expect_esde_refusal 's|<path>%ROMPATH%/virtualboy</path>|<path>/home/deck/roms</path>|'
+expect_esde_refusal 's|</system>||'
+expect_esde_refusal 's|</system>|<loadExclusive/></system>|'
+expect_esde_refusal 's|<extension>.*</extension>|<extension>.bin .zip</extension>|'
+expect_esde_refusal 's|<theme>virtualboy</theme>|<theme>other</theme>|'
+expect_esde_refusal 's|<command label="CrimsonLad">|<command>|'
+printf '%s\n' 'ES-DE custom system controls refused'
+
 # Run the replay probe and require an exit status.
 expect_replay() {
     want=$1

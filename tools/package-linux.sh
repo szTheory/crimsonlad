@@ -19,6 +19,8 @@ set -- -std=c11 -Werror -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
 "$compiler" "$@" fixtures/diagnostic.c tools/make-diagnostic.c -o "$scratch/make-diagnostic"
 "$scratch/make-diagnostic" "$stage/crimsonlad-diagnostic.vb"
 cp retroarch/crimsonlad_libretro.info "$stage/"
+cp esde/es_systems.xml "$stage/"
+cp esde/CrimsonLad.cfg "$stage/"
 cp LICENSE "$stage/"
 cp docs/preview.md "$stage/README.md"
 sed -n '1,/^ \*\//p' third_party/libretro.h > "$stage/LIBRETRO-LICENSE.txt"
@@ -33,11 +35,13 @@ test -s "$stage/LIBRETRO-LICENSE.txt"
 } > "$stage/BUILD.txt"
 (
     cd "$stage"
-    sha256sum BUILD.txt LIBRETRO-LICENSE.txt LICENSE README.md crimsonlad-diagnostic.vb \
-        crimsonlad_libretro.info crimsonlad_libretro.so > FILES.sha256
+    sha256sum BUILD.txt CrimsonLad.cfg LIBRETRO-LICENSE.txt LICENSE README.md \
+        crimsonlad-diagnostic.vb crimsonlad_libretro.info crimsonlad_libretro.so \
+        es_systems.xml > FILES.sha256
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$scratch/archive.tar" \
-        BUILD.txt FILES.sha256 LIBRETRO-LICENSE.txt LICENSE README.md crimsonlad-diagnostic.vb \
-        crimsonlad_libretro.info crimsonlad_libretro.so
+        BUILD.txt CrimsonLad.cfg FILES.sha256 LIBRETRO-LICENSE.txt LICENSE README.md \
+        crimsonlad-diagnostic.vb crimsonlad_libretro.info crimsonlad_libretro.so \
+        es_systems.xml
 )
 archive=crimsonlad-linux-x86_64.tar.gz
 gzip -n -c "$scratch/archive.tar" > "$scratch/$archive"
