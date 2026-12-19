@@ -109,6 +109,22 @@ printf '%s\n' 'Public-tree reserved-path controls passed'
 # canonical run scans every tracked file and reports the authored allowlist
 # matches only.
 content_scan=$(pwd)/tools/check-content.sh
+# Every allowlist entry must name a tracked file, so the canonical scan is
+# guaranteed to cover it. An entry for an existing but untracked file would be
+# neither missing nor scanned, so it would never be match-checked locally.
+allowlist_tracked() {
+    allowlist=$1
+    allowlist_files=$2
+    awk '!/^[[:space:]]*#/ && NF >= 2 { print $1 }' "$allowlist" >"$allowlist_files"
+    while IFS= read -r entry_file; do
+        [ -n "$entry_file" ] || continue
+        if ! git ls-files --error-unmatch -- "$entry_file" >/dev/null 2>&1; then
+            printf '%s\n' "Allowlist entry is not tracked: $entry_file" >&2
+            return 1
+        fi
+    done <"$allowlist_files"
+}
+allowlist_tracked tools/check-content.allow "$scratch/allow-files" || exit 1
 # Enumerate NUL-separated so a name Git would C-quote (non-ASCII or control
 # bytes) still reaches the scan as one argument instead of being skipped.
 tracked_files=$scratch/tracked-files
@@ -159,6 +175,33 @@ if ! cmp -s "$scratch/content-clean.log" "$scratch/content-clean-2.log" ||
     printf '%s\n' 'Content scan is not idempotent or wrote a file' >&2
     exit 1
 fi
+# An entry for a tracked file passes; an entry for an existing untracked file
+# is refused, so an untracked entry cannot hide from the canonical scan.
+allow_repo=$scratch/content-allow
+mkdir -p "$allow_repo"
+(
+    cd "$allow_repo"
+    git -c init.defaultBranch=main init -q
+    printf '%s\n' clean >tracked.txt
+    git add tracked.txt
+    printf '%s\n' clean >untracked.txt
+    printf '%s\n' '# file class reason' 'tracked.txt email' >"$scratch/allow-good"
+    allowlist_tracked "$scratch/allow-good" "$scratch/allow-good-files" || {
+        printf '%s\n' 'Allowlist tracked control refused a tracked entry' >&2
+        exit 1
+    }
+    printf '%s\n' '# file class reason' 'untracked.txt email' >"$scratch/allow-untracked"
+    status=0
+    allowlist_tracked "$scratch/allow-untracked" "$scratch/allow-untracked-files" \
+        >"$scratch/allow-untracked.log" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] ||
+        ! grep -qF 'Allowlist entry is not tracked: untracked.txt' "$scratch/allow-untracked.log"; then
+        cat "$scratch/allow-untracked.log" >&2
+        printf '%s\n' 'Allowlist tracked control accepted an untracked entry' >&2
+        exit 1
+    fi
+)
+printf '%s\n' 'Allowlist tracked control passed'
 # The planted markers are built from parts so this file holds no literal
 # match, and a refusal must never repeat them.
 at=$(printf '%s' '@')
