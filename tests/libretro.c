@@ -46,14 +46,16 @@ typedef enum {
     AUDIO_PARTIAL,       /* Acknowledge at most 7 frames per call. */
     AUDIO_ZERO_FIRST,    /* Refuse the first batch. */
     AUDIO_ZERO_AFTER,    /* Acknowledge one 7-frame batch, then refuse. */
-    AUDIO_OVERRETURN,    /* Return one frame more than offered, once. */
+    AUDIO_OVERRETURN,    /* After a partial batch, return a wrapping count once. */
     AUDIO_REPLAY_RECORD, /* Record one frame twice (failing control). */
     AUDIO_DROP_RECORD    /* Acknowledge one frame without recording it. */
 } audio_mode;
 
 static audio_mode host_audio_mode = AUDIO_FULL;
 static bool audio_zeroed;
-static bool audio_overreturned;
+/* Over-return stages: 0 = no call yet, 1 = partial batch accepted,
+   2 = wrapping count returned, 3 = accept normally. */
+static unsigned audio_overreturn_stage;
 
 /* The ten RetroPad controls the diagnostic draws, in its cell order. */
 enum { CONTROL_COUNT = 10 };
@@ -216,7 +218,7 @@ static void reset_stream(void)
     nonzero_stream_frames = 0;
     audio_batch_calls = 0;
     audio_zeroed = false;
-    audio_overreturned = false;
+    audio_overreturn_stage = 0;
     stream_recording = true;
 }
 
@@ -227,14 +229,27 @@ static size_t host_audio(const int16_t *samples, size_t frames)
     assert(samples != NULL && frames != 0);
     audio_frames += frames;
     size_t accepted = frames;
+    size_t returned = frames;
     if (host_audio_mode == AUDIO_PARTIAL || host_audio_mode == AUDIO_ZERO_AFTER)
         accepted = frames < 7u ? frames : 7u;
     if (host_audio_mode == AUDIO_ZERO_FIRST)
         accepted = 0;
     if (host_audio_mode == AUDIO_ZERO_AFTER && audio_zeroed)
         accepted = 0;
-    if (host_audio_mode == AUDIO_OVERRETURN && !audio_overreturned)
-        accepted = 0;
+    /* Over-return: accept a 7-frame partial batch, then return a count that
+       wraps an unchecked accepted += count to zero. An unguarded adapter then
+       re-offers the whole batch; a guarded one stops on the oversized count. */
+    if (host_audio_mode == AUDIO_OVERRETURN) {
+        if (audio_overreturn_stage == 0) {
+            accepted = frames < 7u ? frames : 7u;
+            returned = accepted;
+            audio_overreturn_stage = 1;
+        } else if (audio_overreturn_stage == 1) {
+            accepted = 0;
+            returned = SIZE_MAX - 7u + 1u;
+            audio_overreturn_stage = 2;
+        }
+    }
     for (size_t frame = 0; frame < accepted; ++frame) {
         const int left = samples[frame * 2u];
         const int right = samples[frame * 2u + 1u];
@@ -261,10 +276,8 @@ static size_t host_audio(const int16_t *samples, size_t frames)
         audio_zeroed = true;
         return accepted;
     }
-    if (host_audio_mode == AUDIO_OVERRETURN && !audio_overreturned) {
-        audio_overreturned = true;
-        return frames + 1u;
-    }
+    if (host_audio_mode == AUDIO_OVERRETURN)
+        return returned;
     return accepted;
 }
 
@@ -718,16 +731,21 @@ static void check_audio_batch(void)
     stop_stream();
     retro_unload_game();
 
-    /* Over-return: the adapter refuses the oversized count without underflow. */
+    /* Over-return: after a partial batch, a count that would wrap an unchecked
+       accepted += count is refused without underflow, and the next run delivers
+       the fresh batch. An unguarded adapter wraps, re-offers the whole batch
+       and records extra frames, failing the count and continuation checks. */
     load_diagnostic();
     control_active[0] = true;
     reset_stream();
     host_audio_mode = AUDIO_OVERRETURN;
     retro_run();
-    assert(stream_count == 0);
-    assert(audio_batch_calls == 1);
+    assert(stream_count == 7u);
+    assert(audio_batch_calls == 2);
     retro_run();
-    assert(stream_count > 0);
+    assert(stream_count == 7u + reference_count / 2u);
+    assert(memcmp(stream_hash + 7u, reference_stream + reference_count / 2u,
+                  (reference_count / 2u) * sizeof(reference_stream[0])) == 0);
     stop_stream();
     retro_unload_game();
 
