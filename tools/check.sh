@@ -132,6 +132,8 @@ git ls-files -z >"$tracked_files" || exit 1
 scan_tracked() {
     xargs -0 "$content_scan"
 }
+# Snapshot before the first run, so a write during that run is detected.
+git status --porcelain >"$scratch/status-before"
 scan_tracked <"$tracked_files" >"$scratch/content-clean.log" 2>&1 || {
     cat "$scratch/content-clean.log" >&2
     printf '%s\n' 'Content scan refused a tracked file' >&2
@@ -163,7 +165,6 @@ if ! grep -q '^export LC_ALL=C$' tools/check-content.sh; then
     printf '%s\n' 'Content scan does not set LC_ALL=C' >&2
     exit 1
 fi
-git status --porcelain >"$scratch/status-before"
 scan_tracked <"$tracked_files" >"$scratch/content-clean-2.log" 2>&1 || {
     cat "$scratch/content-clean-2.log" >&2
     printf '%s\n' 'Content scan refused a tracked file on the second run' >&2
@@ -288,7 +289,8 @@ expect_content_refusal() {
     marker=${3:-}
     status=0
     "$content_scan" "$file" >"$scratch/content.log" 2>&1 || status=$?
-    if [ "$status" -eq 0 ] || ! grep -qE ":$class\$" "$scratch/content.log"; then
+    # Exactly 1: an exit-2 scan error must not pass for a content refusal.
+    if [ "$status" -ne 1 ] || ! grep -qE ":$class\$" "$scratch/content.log"; then
         cat "$scratch/content.log" >&2
         printf '%s\n' "Content scan did not refuse $class: $file" >&2
         exit 1
