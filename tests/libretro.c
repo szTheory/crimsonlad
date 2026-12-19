@@ -8,10 +8,18 @@
 #include <assert.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+/* Every control in this file is an assert, including the side effects inside
+   some of them. A release build that defines NDEBUG would silently remove
+   both the checks and those calls, so refuse to compile. */
+#ifdef NDEBUG
+#error "The libretro controls are assertions; build without NDEBUG."
+#endif
 
 static bool analog_left;
 static unsigned video_frames;
