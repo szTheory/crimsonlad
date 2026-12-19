@@ -31,11 +31,16 @@ class_pattern() {
 }
 
 # Exact file and class comparison: an entry for a.c must not excuse ab.c.
+# The path travels in the environment, not through `awk -v`, because -v
+# processes C-style and octal escapes: a name like tools/check\056sh would
+# otherwise normalize to tools/check.sh and borrow its entry. The empty-string
+# concatenation forces string comparison so a numeric-looking name cannot
+# match a different spelling numerically.
 is_allowed() {
-    awk -v file="$1" -v class="$2" '
+    FILE=$1 CLASS=$2 awk '
         /^[[:space:]]*#/ { next }
         NF < 2 { next }
-        $1 == file && $2 == class { found = 1 }
+        ($1 "") == (ENVIRON["FILE"] "") && ($2 "") == (ENVIRON["CLASS"] "") { found = 1 }
         END { exit(found ? 0 : 1) }
     ' "$allow"
 }

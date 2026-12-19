@@ -206,6 +206,35 @@ printf '%s\n' '# file class reason' >"$args_repo/tools/check-content.allow"
     fi
 )
 printf '%s\n' 'Content scan argument control passed'
+
+# A tracked name containing an awk escape sequence must not borrow another
+# file's allowlist entry: the raw path is compared, not an escape-processed
+# one. A name like tools/check\056sh is refused like any other match.
+escape_repo=$scratch/content-escape
+mkdir -p "$escape_repo/tools"
+cp tools/check-content.sh "$escape_repo/tools/check-content.sh"
+printf '%s\n' '# file class reason' \
+    'tools/check.sh home-path plants a host path to prove the ES-DE checker refuses it' \
+    >"$escape_repo/tools/check-content.allow"
+printf '%s\n' "$home_marker" >"$escape_repo/tools/check\\056sh"
+printf '%s\n' clean >"$escape_repo/tools/check.sh"
+(
+    cd "$escape_repo"
+    status=0
+    ./tools/check-content.sh 'tools/check\056sh' >"$scratch/content-escape.log" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] ||
+        ! grep -qF 'tools/check\056sh:1:home-path' "$scratch/content-escape.log"; then
+        cat "$scratch/content-escape.log" >&2
+        printf '%s\n' 'Content scan excused an escape-named file' >&2
+        exit 1
+    fi
+    if grep -qF 'allowed:' "$scratch/content-escape.log"; then
+        cat "$scratch/content-escape.log" >&2
+        printf '%s\n' 'Content scan allowed an escape-named file' >&2
+        exit 1
+    fi
+)
+printf '%s\n' 'Content scan escape control passed'
 printf '%s\n' 'Content scan allowed matches reported'
 
 # Each content class gets its own planted input. The content refusals must not
