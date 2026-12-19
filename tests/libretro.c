@@ -21,6 +21,31 @@ static uint32_t locator;
 static uint32_t left_cell;
 static uint32_t right_cell;
 
+/* The per-frame audio stream the host acknowledges, bounded by two runs. */
+enum { STREAM_CAPACITY = 4096 };
+static uint32_t stream_hash[STREAM_CAPACITY];
+static uint32_t reference_stream[STREAM_CAPACITY];
+static size_t stream_count;
+static size_t reference_count;
+static size_t nonzero_stream_frames;
+static unsigned audio_batch_calls;
+static bool stream_recording;
+static uint8_t diagnostic_rom[CL_DIAGNOSTIC_SIZE];
+
+typedef enum {
+    AUDIO_FULL,          /* Acknowledge every frame. */
+    AUDIO_PARTIAL,       /* Acknowledge at most 7 frames per call. */
+    AUDIO_ZERO_FIRST,    /* Refuse the first batch. */
+    AUDIO_ZERO_AFTER,    /* Acknowledge one 7-frame batch, then refuse. */
+    AUDIO_OVERRETURN,    /* Return one frame more than offered, once. */
+    AUDIO_REPLAY_RECORD, /* Record one frame twice (failing control). */
+    AUDIO_DROP_RECORD    /* Acknowledge one frame without recording it. */
+} audio_mode;
+
+static audio_mode host_audio_mode = AUDIO_FULL;
+static bool audio_zeroed;
+static bool audio_overreturned;
+
 /* The ten RetroPad controls the diagnostic draws, in its cell order. */
 enum { CONTROL_COUNT = 10 };
 static const unsigned control_ids[CONTROL_COUNT] = {
@@ -128,6 +153,17 @@ static void host_video(const void *data, unsigned width, unsigned height, size_t
     ++video_frames;
 }
 
+static void load_diagnostic(void)
+{
+    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    retro_set_video_refresh(host_video);
+    const struct retro_game_info game = { .data = diagnostic_rom, .size = sizeof(diagnostic_rom) };
+    assert(retro_load_game(&game));
+    stop_messages = 0;
+    messages_shown = 0;
+    stream_recording = false;
+}
+
 static void host_shr_video(const void *data, unsigned width, unsigned height, size_t pitch)
 {
     assert(data != NULL && width == 384 && height == 224 && pitch == 384 * sizeof(uint32_t));
@@ -145,17 +181,67 @@ static void host_witness_video(const void *data, unsigned width, unsigned height
     ++video_frames;
 }
 
+static uint32_t frame_signature(int left, int right)
+{
+    return ((uint32_t)(uint16_t)left << 16) | (uint32_t)(uint16_t)right;
+}
+
+static void reset_stream(void)
+{
+    stream_count = 0;
+    nonzero_stream_frames = 0;
+    audio_batch_calls = 0;
+    audio_zeroed = false;
+    audio_overreturned = false;
+    stream_recording = true;
+}
+
+static void stop_stream(void) { stream_recording = false; }
+
 static size_t host_audio(const int16_t *samples, size_t frames)
 {
     assert(samples != NULL && frames != 0);
     audio_frames += frames;
-    for (size_t frame = 0; frame < frames; ++frame) {
+    size_t accepted = frames;
+    if (host_audio_mode == AUDIO_PARTIAL || host_audio_mode == AUDIO_ZERO_AFTER)
+        accepted = frames < 7u ? frames : 7u;
+    if (host_audio_mode == AUDIO_ZERO_FIRST)
+        accepted = 0;
+    if (host_audio_mode == AUDIO_ZERO_AFTER && audio_zeroed)
+        accepted = 0;
+    if (host_audio_mode == AUDIO_OVERRETURN && !audio_overreturned)
+        accepted = 0;
+    for (size_t frame = 0; frame < accepted; ++frame) {
         const int left = samples[frame * 2u];
         const int right = samples[frame * 2u + 1u];
         assert(left * 8 == right * 15);
         nonzero_frames += left != 0;
+        if (!stream_recording)
+            continue;
+        if (host_audio_mode == AUDIO_DROP_RECORD && frame == 0)
+            continue;
+        nonzero_stream_frames += left != 0;
+        assert(stream_count < STREAM_CAPACITY);
+        stream_hash[stream_count++] = frame_signature(left, right);
+        if (host_audio_mode == AUDIO_REPLAY_RECORD && frame == 0) {
+            assert(stream_count < STREAM_CAPACITY);
+            stream_hash[stream_count++] = frame_signature(left, right);
+        }
     }
-    return frames;
+    ++audio_batch_calls;
+    if (host_audio_mode == AUDIO_ZERO_FIRST)
+        return 0;
+    if (host_audio_mode == AUDIO_ZERO_AFTER) {
+        if (audio_zeroed)
+            return 0;
+        audio_zeroed = true;
+        return accepted;
+    }
+    if (host_audio_mode == AUDIO_OVERRETURN && !audio_overreturned) {
+        audio_overreturned = true;
+        return frames + 1u;
+    }
+    return accepted;
 }
 
 static void host_poll(void) { ++input_polls; }
@@ -540,6 +626,54 @@ static void check_route_witness(void)
     puts("Libretro route witness passed");
 }
 
+static bool stream_matches(const uint32_t *reference, size_t count)
+{
+    return stream_count == count &&
+           memcmp(reference, stream_hash, stream_count * sizeof(reference[0])) == 0;
+}
+
+/* A host that accepts part of a batch receives every frame exactly once: the
+ * concatenated stream equals the full-host reference. A replaying or dropping
+ * recorder fails the comparison. */
+static void check_audio_batch(void)
+{
+    load_diagnostic();
+    control_active[0] = true;
+    reset_stream();
+    host_audio_mode = AUDIO_FULL;
+    retro_run();
+    retro_run();
+    reference_count = stream_count;
+    memcpy(reference_stream, stream_hash, stream_count * sizeof(stream_hash[0]));
+    stop_stream();
+    retro_unload_game();
+
+    load_diagnostic();
+    control_active[0] = true;
+    reset_stream();
+    host_audio_mode = AUDIO_PARTIAL;
+    retro_run();
+    retro_run();
+    assert(stream_matches(reference_stream, reference_count));
+    assert(audio_batch_calls > 2u);
+    stop_stream();
+    retro_unload_game();
+
+    load_diagnostic();
+    control_active[0] = true;
+    reset_stream();
+    host_audio_mode = AUDIO_REPLAY_RECORD;
+    retro_run();
+    retro_run();
+    assert(!stream_matches(reference_stream, reference_count));
+    stop_stream();
+    retro_unload_game();
+
+    host_audio_mode = AUDIO_FULL;
+    control_active[0] = false;
+    puts("Libretro audio batch partial delivery passed");
+}
+
 /* Guest time over host time for a drawing program under the default option.
  * The floor is chosen and applies to the installed probe only, which is given a
  * cartridge path and is always an optimized, unsanitized build. */
@@ -601,6 +735,7 @@ int main(int argc, char **argv)
     assert(av.timing.fps == 50.0 && av.timing.sample_rate == 48000);
     struct retro_game_info game = { .data = cart, .size = sizeof(cart) };
     assert(retro_load_game(&game));
+    memcpy(diagnostic_rom, cart, sizeof(diagnostic_rom));
     memset(cart, 0, sizeof(cart)); /* The frontend is free to reclaim its buffer. */
     run_pair();
     assert(locator == 0xff2020 && left_cell == 0x580000 && right_cell == 0x580000);
@@ -656,6 +791,7 @@ int main(int argc, char **argv)
     check_double_buffer();
     check_presentation();
     check_route_witness();
+    check_audio_batch();
     const bool fast_enough = check_margin(argc == 2);
     retro_deinit();
     return fast_enough ? 0 : 1;
