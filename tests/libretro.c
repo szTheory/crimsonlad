@@ -723,6 +723,40 @@ static void check_audio_batch(void)
     puts("Libretro audio batch stop controls passed");
 }
 
+/* After an audible run and a reload, the first batch is absent or all-zero; a
+ * following press is audible. The positive control fails a core silent
+ * everywhere. */
+static void check_reload_silence(void)
+{
+    load_diagnostic();
+    control_active[0] = true;
+    host_audio_mode = AUDIO_FULL;
+    reset_stream();
+    retro_run();
+    retro_run();
+    assert(nonzero_stream_frames > 0);
+    stop_stream();
+    retro_unload_game();
+
+    load_diagnostic();
+    control_active[0] = false;
+    reset_stream();
+    retro_run();
+    assert(nonzero_stream_frames == 0);
+    stop_stream();
+
+    reset_stream();
+    control_active[0] = true;
+    retro_run();
+    assert(nonzero_stream_frames > 0);
+    stop_stream();
+    control_active[0] = false;
+    retro_unload_game();
+
+    host_audio_mode = AUDIO_FULL;
+    puts("Libretro reload silence passed");
+}
+
 /* Guest time over host time for a drawing program under the default option.
  * The floor is chosen and applies to the installed probe only, which is given a
  * cartridge path and is always an optimized, unsanitized build. */
@@ -841,6 +875,7 @@ int main(int argc, char **argv)
     check_presentation();
     check_route_witness();
     check_audio_batch();
+    check_reload_silence();
     const bool fast_enough = check_margin(argc == 2);
     retro_deinit();
     return fast_enough ? 0 : 1;
