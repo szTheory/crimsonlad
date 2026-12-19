@@ -45,14 +45,16 @@ typedef enum {
     AUDIO_FULL,          /* Acknowledge every frame. */
     AUDIO_PARTIAL,       /* Acknowledge at most 7 frames per call. */
     AUDIO_ZERO_FIRST,    /* Refuse the first batch. */
-    AUDIO_ZERO_AFTER,    /* Acknowledge one 7-frame batch, then refuse. */
+    AUDIO_ZERO_AFTER,    /* Acknowledge one 7-frame batch, refuse once, then accept. */
     AUDIO_OVERRETURN,    /* After a partial batch, return a wrapping count once. */
     AUDIO_REPLAY_RECORD, /* Record one frame twice (failing control). */
     AUDIO_DROP_RECORD    /* Acknowledge one frame without recording it. */
 } audio_mode;
 
 static audio_mode host_audio_mode = AUDIO_FULL;
-static bool audio_zeroed;
+/* Zero-after stages: 0 = no call yet, 1 = one 7-frame batch accepted,
+   2 = next call refused, 3 = accept normally. */
+static unsigned audio_zero_stage;
 /* Over-return stages: 0 = no call yet, 1 = partial batch accepted,
    2 = wrapping count returned, 3 = accept normally. */
 static unsigned audio_overreturn_stage;
@@ -217,7 +219,7 @@ static void reset_stream(void)
     stream_count = 0;
     nonzero_stream_frames = 0;
     audio_batch_calls = 0;
-    audio_zeroed = false;
+    audio_zero_stage = 0;
     audio_overreturn_stage = 0;
     stream_recording = true;
 }
@@ -230,12 +232,24 @@ static size_t host_audio(const int16_t *samples, size_t frames)
     audio_frames += frames;
     size_t accepted = frames;
     size_t returned = frames;
-    if (host_audio_mode == AUDIO_PARTIAL || host_audio_mode == AUDIO_ZERO_AFTER)
+    if (host_audio_mode == AUDIO_PARTIAL)
         accepted = frames < 7u ? frames : 7u;
     if (host_audio_mode == AUDIO_ZERO_FIRST)
         accepted = 0;
-    if (host_audio_mode == AUDIO_ZERO_AFTER && audio_zeroed)
-        accepted = 0;
+    /* Zero-after: accept one 7-frame batch, refuse the next call, then accept
+       normally so that a replay of the refused remainder on the following run
+       shifts the recorded window and fails the continuation comparison. */
+    if (host_audio_mode == AUDIO_ZERO_AFTER) {
+        if (audio_zero_stage == 0) {
+            accepted = frames < 7u ? frames : 7u;
+            returned = accepted;
+            audio_zero_stage = 1;
+        } else if (audio_zero_stage == 1) {
+            accepted = 0;
+            returned = 0;
+            audio_zero_stage = 2;
+        }
+    }
     /* Over-return: accept a 7-frame partial batch, then return a count that
        wraps an unchecked accepted += count to zero. An unguarded adapter then
        re-offers the whole batch; a guarded one stops on the oversized count. */
@@ -270,12 +284,8 @@ static size_t host_audio(const int16_t *samples, size_t frames)
     ++audio_batch_calls;
     if (host_audio_mode == AUDIO_ZERO_FIRST)
         return 0;
-    if (host_audio_mode == AUDIO_ZERO_AFTER) {
-        if (audio_zeroed)
-            return 0;
-        audio_zeroed = true;
-        return accepted;
-    }
+    if (host_audio_mode == AUDIO_ZERO_AFTER)
+        return returned;
     if (host_audio_mode == AUDIO_OVERRETURN)
         return returned;
     return accepted;
@@ -707,7 +717,8 @@ static void check_audio_batch(void)
     retro_unload_game();
     puts("Libretro audio batch partial delivery passed");
 
-    /* Zero-first: the host refuses the first batch, so nothing is delivered. */
+    /* Zero-first: the host refuses the first batch, so nothing is delivered,
+       and the following run must not deliver the refused batch either. */
     load_diagnostic();
     control_active[0] = true;
     reset_stream();
@@ -715,19 +726,26 @@ static void check_audio_batch(void)
     retro_run();
     assert(stream_count == 0);
     assert(audio_batch_calls == 1);
+    retro_run();
+    assert(stream_count == 0);
+    assert(audio_batch_calls == 2);
     stop_stream();
     retro_unload_game();
 
-    /* Zero-after: one 7-frame batch, then no replay on the next run. */
+    /* Zero-after: one 7-frame batch, the next call refused, then the following
+       run accepted. A replayed remainder shifts the window, so the recorded
+       continuation no longer matches the full-host reference's second batch. */
     load_diagnostic();
     control_active[0] = true;
     reset_stream();
     host_audio_mode = AUDIO_ZERO_AFTER;
     retro_run();
-    const size_t delivered = stream_count;
-    assert(delivered == 7u);
+    assert(stream_count == 7u);
+    assert(audio_batch_calls == 2);
     retro_run();
-    assert(stream_count == delivered);
+    assert(stream_count == 7u + reference_count / 2u);
+    assert(memcmp(stream_hash + 7u, reference_stream + reference_count / 2u,
+                  (reference_count / 2u) * sizeof(reference_stream[0])) == 0);
     stop_stream();
     retro_unload_game();
 
