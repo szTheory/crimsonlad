@@ -434,11 +434,122 @@ expect_report heap heap-buffer-overflow
 expect_report overflow 'signed integer overflow'
 printf '%s\n' 'Sanitizer canaries failed as required'
 
-for source in src/machine.c src/devices.c src/libretro.c fixtures/diagnostic.c \
-    fixtures/witness-cart.c tools/replay.c tools/check-picture.c; do
+# The analyzed sources are the glob expansion, checked against the tracked set
+# so a new src/*.c cannot be omitted. An authored defect must fail with the
+# analyzer's own token, and a clean source must pass.
+list_analyzer_sources() {
+    for source in "$@"; do
+        case $source in
+            *'*'*)
+                printf '%s\n' "Analyzer source pattern did not expand: $source" >&2
+                return 1
+                ;;
+        esac
+        if [ ! -f "$source" ]; then
+            printf '%s\n' "Analyzer source is not a file: $source" >&2
+            return 1
+        fi
+        printf '%s\n' "$source"
+    done
+}
+require_analyzer_list() {
+    if [ ! -s "$1" ]; then
+        printf '%s\n' 'Analyzer source list is empty' >&2
+        return 1
+    fi
+}
+source_coverage_ok() {
+    list=$1
+    tracked="$scratch/analyzer-tracked"
+    if ! git ls-files -- ':(glob)src/*.c' ':(glob)fixtures/*.c' ':(glob)tools/*.c' \
+        >"$tracked"; then
+        return 1
+    fi
+    LC_ALL=C sort "$tracked" >"$scratch/analyzer-tracked-sorted"
+    LC_ALL=C sort "$list" >"$scratch/analyzer-list-sorted"
+    cmp -s "$scratch/analyzer-tracked-sorted" "$scratch/analyzer-list-sorted"
+}
+list_analyzer_sources src/*.c fixtures/*.c tools/*.c >"$scratch/analyzer-sources" || exit 1
+require_analyzer_list "$scratch/analyzer-sources" || exit 1
+if ! source_coverage_ok "$scratch/analyzer-sources"; then
+    printf '%s\n' 'Analyzer source list does not match the tracked C sources' >&2
+    exit 1
+fi
+sed '$d' "$scratch/analyzer-sources" >"$scratch/analyzer-missing"
+if source_coverage_ok "$scratch/analyzer-missing"; then
+    printf '%s\n' 'Analyzer coverage accepted an omitted source' >&2
+    exit 1
+fi
+LC_ALL=C sort -r "$scratch/analyzer-sources" >"$scratch/analyzer-reversed"
+if ! source_coverage_ok "$scratch/analyzer-reversed"; then
+    printf '%s\n' 'Analyzer coverage rejected a reordered list' >&2
+    exit 1
+fi
+{ sed -n '1p' "$scratch/analyzer-sources"; cat "$scratch/analyzer-sources"; } \
+    >"$scratch/analyzer-duplicate"
+if source_coverage_ok "$scratch/analyzer-duplicate"; then
+    printf '%s\n' 'Analyzer coverage accepted a duplicate path' >&2
+    exit 1
+fi
+if list_analyzer_sources 'absent-dir/*.c' \
+    >"$scratch/analyzer-absent" 2>"$scratch/analyzer-absent.err"; then
+    printf '%s\n' 'Analyzer accepted a literal source pattern' >&2
+    exit 1
+fi
+if ! grep -qF 'Analyzer source pattern did not expand: absent-dir/*.c' \
+    "$scratch/analyzer-absent.err"; then
+    cat "$scratch/analyzer-absent.err" >&2
+    printf '%s\n' 'Analyzer pattern refusal did not name the pattern' >&2
+    exit 1
+fi
+list_analyzer_sources >"$scratch/analyzer-empty" || exit 1
+if require_analyzer_list "$scratch/analyzer-empty"; then
+    printf '%s\n' 'Analyzer empty-list control was accepted' >&2
+    exit 1
+fi
+printf '%s\n' 'Analyzer empty-list control passed'
+printf '%s\n' 'Analyzer source coverage control passed'
+
+while IFS= read -r source; do
     case $analyzer in
         clang) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
                    "$source" -o "$scratch/analysis.plist" ;;
         gcc) "$compiler" "$@" -fanalyzer -c "$source" -o "$scratch/analysis.o" ;;
     esac
-done
+done <"$scratch/analyzer-sources"
+
+printf '%s\n' 'int main(void)' '{' '    int *p = 0;' '    return *p;' '}' \
+    >"$scratch/null-deref.c"
+printf '%s\n' 'int main(void)' '{' '    int x = 1;' '    return x - 1;' '}' \
+    >"$scratch/clean.c"
+expect_analyzer_run() {
+    want=$1
+    token=$2
+    file=$3
+    shift 3
+    status=0
+    case $analyzer in
+        clang) "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
+                   "$file" -o "$scratch/analysis.plist" \
+                   >"$scratch/analyzer.log" 2>&1 || status=$? ;;
+        gcc) "$compiler" "$@" -fanalyzer -c "$file" -o "$scratch/analysis.o" \
+                   >"$scratch/analyzer.log" 2>&1 || status=$? ;;
+    esac
+    if [ "$status" -ne "$want" ]; then
+        cat "$scratch/analyzer.log" >&2
+        printf '%s\n' "Analyzer exited $status, expected $want for $file" >&2
+        exit 1
+    fi
+    if [ -n "$token" ] && ! grep -qF "$token" "$scratch/analyzer.log"; then
+        cat "$scratch/analyzer.log" >&2
+        printf '%s\n' "Analyzer did not report $token" >&2
+        exit 1
+    fi
+}
+case $analyzer in
+    clang) analyzer_token=core.NullDereference ;;
+    gcc) analyzer_token=analyzer-null-dereference ;;
+esac
+expect_analyzer_run 1 "$analyzer_token" "$scratch/null-deref.c" "$@"
+expect_analyzer_run 0 '' "$scratch/clean.c" "$@"
+printf '%s\n' 'Analyzer defect control passed'
