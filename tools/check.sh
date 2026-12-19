@@ -83,6 +83,91 @@ git clone -q --depth 1 "file://$repo" "$scratch/shallow"
 )
 printf '%s\n' 'Public-tree controls passed'
 
+# The content scan must refuse planted home paths, addresses, key patterns and
+# ROM or save names, accept a clean file, and error when given no file. The
+# canonical run scans every tracked file and reports the authored allowlist
+# matches only.
+content_scan=$(pwd)/tools/check-content.sh
+tracked=$(git ls-files) || exit 1
+if printf '%s\n' "$tracked" | grep -q '[[:space:]]'; then
+    printf '%s\n' 'A tracked path contains whitespace' >&2
+    exit 1
+fi
+(
+    set -f
+    set -- $tracked
+    set +f
+    "$content_scan" "$@"
+) >"$scratch/content-clean.log" 2>&1 || {
+    cat "$scratch/content-clean.log" >&2
+    printf '%s\n' 'Content scan refused a tracked file' >&2
+    exit 1
+}
+if ! grep -q '^allowed: tools/check-esde.c:' "$scratch/content-clean.log"; then
+    cat "$scratch/content-clean.log" >&2
+    printf '%s\n' 'Content scan did not report the check-esde.c match' >&2
+    exit 1
+fi
+if ! grep -q '^allowed: tools/check.sh:' "$scratch/content-clean.log"; then
+    cat "$scratch/content-clean.log" >&2
+    printf '%s\n' 'Content scan did not report the check.sh match' >&2
+    exit 1
+fi
+allowed=$(awk '/^allowed: / { n++ } END { print n + 0 }' "$scratch/content-clean.log")
+if [ "$allowed" -ne 2 ]; then
+    cat "$scratch/content-clean.log" >&2
+    printf '%s\n' "Content scan reported $allowed allowed matches, expected 2" >&2
+    exit 1
+fi
+if grep -qF -e 'tools/check-content.sh' -e 'tools/check-content.allow' \
+    "$scratch/content-clean.log"; then
+    cat "$scratch/content-clean.log" >&2
+    printf '%s\n' 'Content scan matched its own files' >&2
+    exit 1
+fi
+if ! grep -q '^export LC_ALL=C$' tools/check-content.sh; then
+    printf '%s\n' 'Content scan does not set LC_ALL=C' >&2
+    exit 1
+fi
+git status --porcelain >"$scratch/status-before"
+(
+    set -f
+    set -- $tracked
+    set +f
+    "$content_scan" "$@"
+) >"$scratch/content-clean-2.log" 2>&1 || {
+    cat "$scratch/content-clean-2.log" >&2
+    printf '%s\n' 'Content scan refused a tracked file on the second run' >&2
+    exit 1
+}
+git status --porcelain >"$scratch/status-after"
+if ! cmp -s "$scratch/content-clean.log" "$scratch/content-clean-2.log" ||
+    ! cmp -s "$scratch/status-before" "$scratch/status-after"; then
+    printf '%s\n' 'Content scan is not idempotent or wrote a file' >&2
+    exit 1
+fi
+# A tracked name containing a glob metacharacter must arrive as one argument.
+args_repo=$scratch/content-args
+mkdir -p "$args_repo"
+(
+    cd "$args_repo"
+    git -c init.defaultBranch=main init -q
+    printf '%s\n' clean >'star*.txt'
+    git add -- 'star*.txt'
+    printf '%s\n' one >star-one.txt
+    printf '%s\n' two >star-two.txt
+    set -f
+    set -- $(git ls-files)
+    set +f
+    if [ "$#" -ne 1 ] || [ "$1" != 'star*.txt' ]; then
+        printf '%s\n' "Content scan argument control saw $# arguments, expected 1" >&2
+        exit 1
+    fi
+    "$content_scan" "$@"
+)
+printf '%s\n' 'Content scan argument control passed'
+printf '%s\n' 'Content scan allowed matches reported'
+
 # The core source, info file and package guide must name the same version.
 versions_agree() {
     core=$(sed -n 's/^#define CORE_VERSION "\(.*\)"$/\1/p' "$1")

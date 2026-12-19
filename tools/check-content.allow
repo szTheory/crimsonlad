@@ -1,0 +1,3 @@
+# file class reason
+tools/check-esde.c home-path names the host path prefixes the checker rejects
+tools/check.sh home-path plants a host path to prove the ES-DE checker refuses it
