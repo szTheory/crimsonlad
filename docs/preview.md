@@ -76,12 +76,13 @@ unchanged.
 
 Select is a Virtual Boy button. If Select is also RetroArch's hotkey enable
 button, RetroArch hides it from the core after the five-frame hotkey block
-delay, so a held Select looks like a short press. The profile unbinds the
-hotkey enable button for this core only. It also clears the state-slot and
-load/save hotkeys, which can otherwise share the left D-pad's Left and Right
-and the LB/RB buttons, and sets the quit combo to Start + Select (RetroArch
-value 4), which RetroArch checks directly. The trade-off is that this core has
-no controller hotkey modifier; the quit combo still works.
+delay, so a held Select looks like a short press. The profile clears the
+inherited controller shortcuts for this core only — Pause, Screenshot, menu,
+reset, rewind, run-ahead, fast-forward, state load and save, state slot, and
+their axes — and unbinds the hotkey enable button. It sets the quit combo to
+View + Menu (Start + Select, RetroArch value 4), which RetroArch checks
+directly. The trade-off is that this core has no controller hotkeys; the quit
+combo still works.
 
 ## Controller mapping
 

@@ -54,12 +54,9 @@ grep -Fx 'systemid = "virtualboy"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'systemname = "Virtual Boy"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'savestate = "false"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'firmware_count = 0' "$stage/crimsonlad_libretro.info"
-grep -Fx 'input_enable_hotkey_btn = "nul"' "$stage/CrimsonLad.cfg"
-grep -Fx 'input_load_state_btn = "nul"' "$stage/CrimsonLad.cfg"
-grep -Fx 'input_save_state_btn = "nul"' "$stage/CrimsonLad.cfg"
-grep -Fx 'input_state_slot_increase_btn = "nul"' "$stage/CrimsonLad.cfg"
-grep -Fx 'input_state_slot_decrease_btn = "nul"' "$stage/CrimsonLad.cfg"
-grep -Fx 'input_quit_gamepad_combo = "4"' "$stage/CrimsonLad.cfg"
+# The archive must carry the tracked profile exactly; a missing clear would
+# reintroduce an inherited shortcut.
+cmp "$stage/CrimsonLad.cfg" esde/CrimsonLad.cfg
 grep -Fx 'Platform: Linux x86-64' "$stage/BUILD.txt"
 stage_done unpack
 
