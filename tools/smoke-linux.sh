@@ -54,9 +54,38 @@ grep -Fx 'systemid = "virtualboy"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'systemname = "Virtual Boy"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'savestate = "false"' "$stage/crimsonlad_libretro.info"
 grep -Fx 'firmware_count = 0' "$stage/crimsonlad_libretro.info"
-# The archive must carry the tracked profile exactly; a missing clear would
-# reintroduce an inherited shortcut.
+# The archive must carry the tracked files exactly.
+cmp "$stage/es_systems.xml" esde/es_systems.xml
 cmp "$stage/CrimsonLad.cfg" esde/CrimsonLad.cfg
+# The profile's required clears, one by one: a removed clear would otherwise
+# still match the tracked file.
+for setting in \
+    'input_pause_toggle_btn = "nul"' \
+    'input_screenshot_btn = "nul"' \
+    'input_exit_emulator_btn = "nul"' \
+    'input_fps_toggle_btn = "nul"' \
+    'input_menu_toggle_btn = "nul"' \
+    'input_reset_btn = "nul"' \
+    'input_rewind_axis = "nul"' \
+    'input_runahead_toggle_btn = "nul"' \
+    'input_toggle_fast_forward_axis = "nul"' \
+    'input_enable_hotkey_btn = "nul"' \
+    'input_quit_gamepad_combo = "4"' \
+    'input_load_state_axis = "nul"' \
+    'input_load_state_btn = "nul"' \
+    'input_save_state_axis = "nul"' \
+    'input_save_state_btn = "nul"' \
+    'input_state_slot_decrease_axis = "nul"' \
+    'input_state_slot_decrease_btn = "nul"' \
+    'input_state_slot_increase_axis = "nul"' \
+    'input_state_slot_increase_btn = "nul"' \
+    'run_ahead_hide_warnings = "true"'
+do
+    grep -Fx "$setting" "$stage/CrimsonLad.cfg" || {
+        echo "Profile is missing: $setting" >&2
+        exit 1
+    }
+done
 grep -Fx 'Platform: Linux x86-64' "$stage/BUILD.txt"
 stage_done unpack
 

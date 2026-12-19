@@ -77,12 +77,12 @@ unchanged.
 Select is a Virtual Boy button. If Select is also RetroArch's hotkey enable
 button, RetroArch hides it from the core after the five-frame hotkey block
 delay, so a held Select looks like a short press. The profile clears the
-inherited controller shortcuts for this core only — Pause, Screenshot, menu,
-reset, rewind, run-ahead, fast-forward, state load and save, state slot, and
-their axes — and unbinds the hotkey enable button. It sets the quit combo to
-View + Menu (Start + Select, RetroArch value 4), which RetroArch checks
-directly. The trade-off is that this core has no controller hotkeys; the quit
-combo still works.
+inherited controller shortcuts for this core only — Pause, Screenshot, exit,
+FPS, menu, reset, rewind, run-ahead, fast-forward, state load and save, state
+slot, and their axes — and unbinds the hotkey enable button. It sets the quit
+combo to View + Menu (Start + Select, RetroArch value 4), which RetroArch
+checks directly. The trade-off is that this core has no controller hotkeys;
+the quit combo still works.
 
 ## Controller mapping
 
@@ -124,8 +124,10 @@ cartridges are not part of the package. The RetroArch run also captures the
 frontend's audio output and requires silence while idle and sound while a key
 is held.
 
-The physical Deck pass, including the built-in pad and the quit chord, is
-recorded separately and is not claimed by these automated tests. Sound was not
-heard on a real device. Commercial game compatibility, save states, optical
-stereo and hosts other than Linux x86-64 are outside this preview's verified
-scope.
+The physical Deck pass recorded the built-in pad and the View + Menu quit. A
+separate automated Deck probe captured the tone from the real HDMI sink: it
+followed the lit arrow by a median 38.5 ms (range 24.0–47.2 ms) with the
+default 64 ms audio buffer. That measures the software output; TV display and
+speaker delay are outside it, and no person heard the sound. Commercial game
+compatibility, save states, optical stereo and hosts other than Linux x86-64
+are outside this preview's verified scope.
