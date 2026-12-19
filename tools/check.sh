@@ -334,8 +334,10 @@ expect_content_refusal key "$scratch/planted-gho.txt" "$gho_marker"
 expect_content_refusal key "$scratch/planted-pat.txt" "$pat_marker"
 expect_content_refusal key "$scratch/planted-sk.txt" "$sk_marker"
 expect_content_refusal key "$scratch/planted-xox.txt" "$xox_marker"
-# Every ROM or save extension gets its own planted name.
-for extension in vb vboy rom zip 7z sav srm state; do
+# Every ROM or save extension gets its own planted name, and the match is
+# case-insensitive: an uppercase or mixed-case name is the same class.
+for extension in vb vboy rom zip 7z sav srm state \
+    VB VBOY Vboy ROM ZIP 7Z SAV SRM STATE; do
     : >"$scratch/planted-cart.$extension"
     expect_content_refusal rom-name "$scratch/planted-cart.$extension"
 done

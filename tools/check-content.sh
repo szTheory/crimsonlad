@@ -45,15 +45,21 @@ is_allowed() {
     ' "$allow"
 }
 
-class_matches() {
-    case $2 in
-        rom-name)
-            case $1 in
-                *.vb|*.vboy|*.rom|*.zip|*.7z|*.sav|*.srm|*.state) return 0 ;;
-                *) return 1 ;;
-            esac
-            ;;
+# One case-insensitive list for ROM and save names: an uppercase or mixed-case
+# name is the same class on a case-sensitive filesystem.
+is_rom_name() {
+    case $1 in
+        *.[vV][bB]|*.[vV][bB][oO][yY]|*.[rR][oO][mM]|*.[zZ][iI][pP]|\
+        *.7[zZ]|*.[sS][aA][vV]|*.[sS][rR][mM]|*.[sS][tT][aA][tT][eE]) return 0 ;;
+        *) return 1 ;;
     esac
+}
+
+class_matches() {
+    if [ "$2" = rom-name ]; then
+        is_rom_name "$1"
+        return
+    fi
     pattern=$(class_pattern "$2") || return 1
     # -a forces text matching so a NUL byte cannot hide a match.
     grep -qaE -e "$pattern" -- "$1"
@@ -73,16 +79,14 @@ for file in "$@"; do
         printf '%s\n' "Could not scan: $file" >&2
         exit 2
     fi
-    case $file in
-        *.vb|*.vboy|*.rom|*.zip|*.7z|*.sav|*.srm|*.state)
-            if is_allowed "$file" rom-name; then
-                printf '%s\n' "allowed: $file:rom-name"
-            else
-                printf '%s\n' "$file:rom-name" >&2
-                result=1
-            fi
-            ;;
-    esac
+    if is_rom_name "$file"; then
+        if is_allowed "$file" rom-name; then
+            printf '%s\n' "allowed: $file:rom-name"
+        else
+            printf '%s\n' "$file:rom-name" >&2
+            result=1
+        fi
+    fi
     for class in home-path email key; do
         pattern=$(class_pattern "$class")
         # A clean file makes grep exit 1, which is a pass, not a set -e exit.
