@@ -61,6 +61,9 @@ static const struct { unsigned x, y; } control_at[CONTROL_COUNT] = {
 };
 static bool control_active[CONTROL_COUNT];
 static uint32_t control_pixels[CONTROL_COUNT];
+/* The previous callback's snapshot: a host that samples one call late sees
+   this and misses the press. */
+static uint32_t previous_control_pixels[CONTROL_COUNT];
 static uint32_t shr_marker[4];
 static uint32_t witness_cells[CL_WITNESS_CELLS];
 static uint32_t witness_image[384u * 224u];
@@ -145,6 +148,7 @@ static uint32_t pixel(const uint8_t *image, size_t pitch, unsigned x, unsigned y
 static void host_video(const void *data, unsigned width, unsigned height, size_t pitch)
 {
     assert(data != NULL && width == 384 && height == 224 && pitch == 384 * sizeof(uint32_t));
+    memcpy(previous_control_pixels, control_pixels, sizeof(control_pixels));
     locator = pixel(data, pitch, 64, 48);
     left_cell = pixel(data, pitch, 60, 120);
     right_cell = pixel(data, pitch, 190, 144);
@@ -757,6 +761,29 @@ static void check_reload_silence(void)
     puts("Libretro reload silence passed");
 }
 
+/* A press is visible in the same callback after one retro_run; the previous
+ * callback's snapshot stays idle, so a host that samples one call late sees
+ * no change and fails this check. */
+static void check_one_call_input(void)
+{
+    set_option("disabled"); /* Raw output, so the indicator is not averaged. */
+    load_diagnostic();
+    control_active[0] = false;
+    /* Two warm-up calls: the guest handles the frame boundary at the start of
+       the next call, so one warm-up call is not enough. */
+    retro_run();
+    retro_run();
+    assert(control_pixels[0] == 0x580000);
+    control_active[0] = true;
+    retro_run(); /* One call, and the same callback must show the press. */
+    assert(control_pixels[0] == 0xff2020);
+    assert(previous_control_pixels[0] == 0x580000);
+    control_active[0] = false;
+    retro_run(); /* Settle. */
+    retro_unload_game();
+    puts("Libretro one-call input passed");
+}
+
 /* Guest time over host time for a drawing program under the default option.
  * The floor is chosen and applies to the installed probe only, which is given a
  * cartridge path and is always an optimized, unsanitized build. */
@@ -876,6 +903,7 @@ int main(int argc, char **argv)
     check_route_witness();
     check_audio_batch();
     check_reload_silence();
+    check_one_call_input();
     const bool fast_enough = check_margin(argc == 2);
     retro_deinit();
     return fast_enough ? 0 : 1;
