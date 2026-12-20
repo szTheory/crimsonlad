@@ -16,7 +16,7 @@ requirements=$2
 refuse() { printf '%s\n' "$1" >&2; exit 1; }
 
 [ -d "$archive" ] || {
-    printf '%s\n' "Could not read the v0.13 archive: $archive" >&2
+    printf '%s\n' 'Could not read the v0.13 archive: <path>' >&2
     exit 2
 }
 [ -f "$requirements" ] && [ -r "$requirements" ] || {

@@ -1214,7 +1214,7 @@ cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
 expect_records_refusal 1 'Phase 19 summary does not list AA-01' \
     "$scratch/records-missing-id" "$scratch/records-requirements.md"
 
-expect_records_refusal 2 'Could not read the v0.13 archive:' \
+expect_records_refusal 2 'Could not read the v0.13 archive: <path>' \
     "$scratch/absent-records-archive" "$scratch/records-requirements.md"
 expect_records_refusal 2 'Could not read the v0.13 requirements' \
     "$records_base" "$scratch/absent-records-requirements.md"
