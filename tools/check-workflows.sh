@@ -83,7 +83,7 @@ if ! block "$public" publish-preview | grep -q 'name: crimsonlad-preview-staging
     refuse 'The upload job does not download the preview staging artifact'
 fi
 
-want=$(printf '%s\n' preview publish-preview source-gate | LC_ALL=C sort)
+want=$(printf '%s\n' preview publish-preview pr-title source-gate | LC_ALL=C sort)
 got=$(needs_of "$public" gate)
 [ "$got" = "$want" ] || refuse 'The gate does not need every job'
 if ! block "$public" gate | grep -q 'needs.source-gate.result'; then
@@ -95,14 +95,27 @@ fi
 if ! block "$public" gate | grep -q 'needs.publish-preview.result'; then
     refuse 'The gate does not read the upload result'
 fi
-# The gate must accept exactly the paired outcomes and must require the source
-# gate to have succeeded. Assert the whole arm set rather than a substring, so
-# an added accepting arm or a widened catch-all cannot slip through: the only
-# arms may be the known pair and a catch-all that exits non-zero.
+if ! block "$public" gate | grep -q 'needs.pr-title.result'; then
+    refuse 'The gate does not read the pr-title result'
+fi
+if ! block "$public" gate | grep -qF 'EVENT: ${{ github.event_name }}'; then
+    refuse 'The gate does not read the event name'
+fi
+if ! block "$public" gate | grep -qxF '    if: always()'; then
+    refuse 'The gate does not always run'
+fi
+if block "$public" gate | grep -q '^    name:'; then
+    refuse 'The gate job has a name, which changes the required context'
+fi
+# The gate must accept exactly the event-aware outcomes and must require the
+# source gate to have succeeded. Assert the whole arm set rather than a
+# substring, so an added accepting arm or a widened catch-all cannot slip
+# through: the only arms may be the event-aware set and a catch-all that exits
+# non-zero.
 gate=$(block "$public" gate)
 if ! printf '%s\n' "$gate" |
     grep -Eq '^[[:space:]]*\*\)[[:space:]]*exit 1[[:space:]]*;;[[:space:]]*$'; then
-    refuse 'The gate accepts a result other than success:success or skipped:skipped'
+    refuse 'The gate accepts a result other than the event-aware outcomes'
 fi
 # Collect the whole case-arm lines, normalised and sorted. Any extra accepting
 # arm changes the set; the exact catch-all is checked above.
@@ -112,15 +125,95 @@ arms=$(printf '%s\n' "$gate" |
         sub(/[[:space:]]*$/, "")
         print
     }' | LC_ALL=C sort)
-want=$(printf '%s\n' 'success:success|skipped:skipped) ;;' '*) exit 1 ;;' |
-    LC_ALL=C sort)
+want=$(printf '%s\n' \
+    'pull_request:skipped:skipped:success) ;;' \
+    'push:skipped:skipped:skipped) ;;' \
+    'workflow_dispatch:success:success:skipped) ;;' \
+    'workflow_dispatch:skipped:skipped:skipped) ;;' \
+    '*) exit 1 ;;' | LC_ALL=C sort)
 [ "$arms" = "$want" ] ||
-    refuse 'The gate does not accept exactly success:success and skipped:skipped'
+    refuse 'The gate does not accept exactly the event-aware outcomes'
 if ! printf '%s\n' "$gate" |
     sed 's/^[[:space:]]*//; s/[[:space:]]*$//' |
     grep -Fxq '[ "$SOURCE" = success ]'; then
     refuse 'The gate does not require the source gate to succeed'
 fi
+
+# The pull_request trigger must re-run on a title edit and must carry no
+# filter that could leave the required gate pending.
+trigger=$(block "$public" pull_request)
+if printf '%s\n' "$trigger" | grep -q '^    branches:'; then
+    refuse 'The pull_request trigger has a branches filter'
+fi
+if ! printf '%s\n' "$trigger" |
+    grep -qxF '    types: [opened, synchronize, reopened, edited]'; then
+    refuse 'The pull_request trigger does not include edited'
+fi
+for workflow in "$public" "$release" "$platforms"; do
+    if grep -Eq '^[[:space:]]*paths(-ignore)?:' "$workflow"; then
+        refuse 'The workflow has a paths filter'
+    fi
+done
+
+# The title job must run only on pull_request, check out nothing, hold no token
+# and read the title only through its environment.
+grep -qx '  pr-title:' "$public" || refuse 'The workflow has no pr-title job'
+if block "$public" pr-title | grep -q '^    name:'; then
+    refuse 'The pr-title job has a name, which changes the check context'
+fi
+if ! block "$public" pr-title |
+    grep -qxF "    if: github.event_name == 'pull_request'"; then
+    refuse 'The pr-title job does not run only on pull_request'
+fi
+if ! block "$public" pr-title | grep -qxF '    permissions: {}'; then
+    refuse 'The pr-title job does not run with read-only permissions'
+fi
+if block "$public" pr-title | grep -q 'uses: actions/checkout'; then
+    refuse 'The pr-title job checks out code'
+fi
+title_reads=$(grep -c 'github.event.pull_request.title' "$public" || true)
+if [ "$title_reads" -ne 1 ] ||
+    ! grep -qxF '          TITLE: ${{ github.event.pull_request.title }}' "$public"; then
+    refuse 'The pr-title job reads the title outside its environment'
+fi
+if ! block "$public" pr-title | grep -q 'wc -l'; then
+    refuse 'The pr-title job does not refuse a multi-line title'
+fi
+# Exactly one grammar pattern, exercised against the authored fixture table.
+pattern_count=$(block "$public" pr-title |
+    grep -c "^[[:space:]]*pattern='.*'\$" || true)
+[ "$pattern_count" -eq 1 ] ||
+    refuse 'The pr-title job does not have exactly one grammar pattern'
+title_pattern=$(block "$public" pr-title |
+    sed -n "s/^[[:space:]]*pattern='\(.*\)'\$/\1/p")
+title_pass() {
+    printf '%s\n' "$1" | LC_ALL=C grep -Eq "$title_pattern" ||
+        refuse "The pr-title pattern refused a conforming title: $1"
+}
+title_refuse() {
+    if printf '%s\n' "$1" | LC_ALL=C grep -Eq "$title_pattern"; then
+        refuse "The pr-title pattern accepted a non-conforming title: $1"
+    fi
+}
+title_pass 'feat: add the thing'
+title_pass 'fix(core): correct the thing'
+title_pass 'feat(ui)!: break the thing'
+title_pass 'chore(deps): bump actions/checkout from 1 to 2'
+title_pass 'chore(deps-dev): bump the dev dependency'
+title_pass 'revert: undo the thing'
+title_pass 'refactor(machine/cpu): split the decoder'
+title_refuse 'Add the thing'
+title_refuse 'Feat: add the thing'
+title_refuse 'feat:add the thing'
+title_refuse 'feat: '
+title_refuse 'feat:'
+title_refuse 'feat(): empty scope'
+title_refuse 'feat(scope with space): x'
+title_refuse 'feat : x'
+title_refuse 'feat:  x'
+title_refuse 'Merge pull request #1 from x'
+title_refuse 'Revert "feat: x"'
+title_refuse 'build/ci: x'
 
 # The release must wait for the source gate and both platform jobs, call the
 # reusable workflows that run them, and download the release-named artifact.

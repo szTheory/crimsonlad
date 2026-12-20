@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["*"]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   workflow_call:
 
@@ -70,18 +71,45 @@ jobs:
 
   # The one check to require on main. It fails if a needed job did not pass.
   gate:
-    needs: [source-gate, preview, publish-preview]
+    needs: [source-gate, preview, publish-preview, pr-title]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - env:
+          EVENT: ${{ github.event_name }}
           SOURCE: ${{ needs.source-gate.result }}
           PREVIEW: ${{ needs.preview.result }}
           PUBLISH: ${{ needs.publish-preview.result }}
+          TITLE: ${{ needs.pr-title.result }}
         run: |
           [ "$SOURCE" = success ]
-          case "$PREVIEW:$PUBLISH" in
-              success:success|skipped:skipped) ;;
+          case "$EVENT:$PREVIEW:$PUBLISH:$TITLE" in
+              pull_request:skipped:skipped:success) ;;
+              push:skipped:skipped:skipped) ;;
+              workflow_dispatch:success:success:skipped) ;;
+              workflow_dispatch:skipped:skipped:skipped) ;;
               *) exit 1 ;;
           esac
+
+  # The pull request title must follow Conventional Commits. The job reads the
+  # title only through the environment and checks out no pull request code.
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -eu
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([A-Za-z0-9._/-]+\))?!?: [^[:space:]].*$'
+          [ "$(printf '%s\n' "$TITLE" | wc -l)" -eq 1 ] || {
+            printf '%s\n' 'The pull request title must be a single line' >&2
+            exit 1
+          }
+          printf '%s\n' "$TITLE" | LC_ALL=C grep -Eq "$pattern" || {
+            printf '%s\n' 'The pull request title must follow Conventional Commits: type(scope)!: subject, where type is one of build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test' >&2
+            exit 1
+          }
