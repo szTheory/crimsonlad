@@ -65,3 +65,10 @@ watchdog there; the job timeout bounds it. `release.yml` creates a draft
 prerelease only after all three platforms pass, and refuses an existing tag or
 release. It rebuilds the archive, so qualify the draft's own asset before
 publishing it.
+
+`RELEASE-NOTES.md` is tracked at the repository root; its first heading is
+`# CrimsonLad <version>` and its body is the draft release text.
+`tools/check-release-notes.sh` refuses missing, empty or `CORE_VERSION`-mismatched
+notes, and `release.yml` passes the file with `--notes-file`. The preview runs
+in parallel with the source gate. `publish-preview` needs both checks and
+uploads the release-named artifact only after they pass.
