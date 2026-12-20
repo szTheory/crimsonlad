@@ -63,7 +63,8 @@ manual dispatch and before a release. Dispatch them by hand after changing
 platform-specific code. Windows has no sanitizers, analyzer or per-test
 watchdog there; the job timeout bounds it. `release.yml` creates a draft
 prerelease only after all three platforms pass, and refuses an existing tag or
-release. It rebuilds the archive, so qualify the draft's own asset before
+release. The preview builds the archive from source; `publish-preview` carries
+the exact tested bytes into the draft, so qualify the draft's own asset before
 publishing it.
 
 `RELEASE-NOTES.md` is tracked at the repository root; its first heading is
