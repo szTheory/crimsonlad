@@ -81,6 +81,9 @@ check_phase() {
 
     # An unknown ID or a known-but-not-complete ID is refused by name, then a
     # Complete ID the summary omits is refused. IDs compare as exact tokens.
+    # Disable pathname expansion so a `*` or `?` in record content is compared
+    # literally instead of expanding to a host path.
+    set -f
     for id in $ids; do
         if ! printf '%s\n' "$valid" | grep -qxF -- "$id"; then
             refuse "Phase $number summary names an unknown requirement: $id"
@@ -94,6 +97,7 @@ check_phase() {
             refuse "Phase $number summary does not list $id"
         fi
     done
+    set +f
 }
 
 check_phase 19 19-es-de-route-and-archive

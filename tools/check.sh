@@ -1156,6 +1156,18 @@ cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
 expect_records_refusal 1 'Phase 19 summary names an unknown requirement: FOO-99' \
     "$scratch/records-unknown-id" "$scratch/records-requirements.md"
 
+# A `*` in the summary is compared literally, not pathname-expanded into a
+# host file, so the diagnostic names the offending ID.
+cp -R "$records_base" "$scratch/records-glob-id"
+sed 's/^requirements-completed: \[AA-01, AA-03\]$/requirements-completed: [*, AA-03]/' \
+    "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    >"$scratch/records-glob-id/19-es-de-route-and-archive/19-SUMMARY.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    "$scratch/records-glob-id/19-es-de-route-and-archive/19-SUMMARY.md" && {
+    printf '%s\n' 'Records control changed nothing: glob-id' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 summary names an unknown requirement: *' \
+    "$scratch/records-glob-id" "$scratch/records-requirements.md"
+
 cp -R "$records_base" "$scratch/records-deferred-id"
 sed 's/^requirements-completed: \[AA-01, AA-03\]$/requirements-completed: [AA-01, AA-02, AA-03]/' \
     "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
