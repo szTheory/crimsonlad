@@ -57,7 +57,16 @@ file no longer matches fails the gate.
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
 
-Pull requests run the Linux jobs only, and `gate` is the check to require.
+Every source change lands through a pull request, and pull requests run the
+Linux jobs only. The `pr-title` job runs on `pull_request` only, checks out no
+pull-request code, holds no token and passes the title through an environment
+variable. It accepts `type(scope)!: subject`, where the type is one of `build`,
+`chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style` and
+`test`, the subject is non-empty, and a title edit re-runs it. The `gate`
+check is the single required context, and it accepts only the
+event-appropriate success and skipped combinations. Do not add a `paths:` or
+`branches:` filter, because a skipped required check leaves the merge pending.
+
 macOS and Windows (`platforms.yml`) run weekly when `main` has changed, on
 manual dispatch and before a release. Dispatch them by hand after changing
 platform-specific code. Windows has no sanitizers, analyzer or per-test
@@ -66,6 +75,29 @@ prerelease only after all three platforms pass, and refuses an existing tag or
 release. The preview builds the archive from source; `publish-preview` carries
 the exact tested bytes into the draft, so qualify the draft's own asset before
 publishing it.
+
+The checked-in ruleset at `.github/rulesets/main.json` requires a pull request,
+a squash-only merge, linear history, the `gate` context pinned to the GitHub
+Actions app and zero bypass actors. This phase applies it with
+`enforcement: disabled`, so direct pushes to `main` remain possible until
+Phase 30 activates it at a blocking-human checkpoint. The checked-in value is
+the source of truth.
+
+`tools/check-ruleset.sh` validates that shape offline in the canonical gate. The
+`ruleset` job in `platforms.yml` runs the unauthenticated live comparison weekly
+and on dispatch. The unauthenticated read does not expose `bypass_actors`, so
+the static check pins it empty and the live check prints an explicit note; do
+not add a write token for it.
+
+To create the ruleset, run
+`gh api --method POST repos/{owner}/{repo}/rulesets --input .github/rulesets/main.json`,
+and to update it use `--method PUT` with the ruleset id. Read it back to
+confirm. Enable auto-merge and squash-only merges with
+`gh api --method PATCH repos/{owner}/{repo} -F allow_auto_merge=true -F allow_squash_merge=true`.
+
+An accepted limit: a pull request that edits `.github/workflows/` or
+`tools/check*.sh` runs its own version of the checks, so review those paths
+explicitly.
 
 `RELEASE-NOTES.md` is tracked at the repository root; its first heading is
 `# CrimsonLad <version>` and its body is the draft release text.
