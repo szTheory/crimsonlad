@@ -12,11 +12,11 @@ permissions:
   contents: read
 
 jobs:
-  private-paths:
+  source-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -25,11 +25,10 @@ jobs:
   preview:
     name: Installed Linux x86-64 preview
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: private-paths
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -46,22 +45,43 @@ jobs:
           tar -xOf "$archive" BUILD.txt | grep -Fx "Source revision: $GITHUB_SHA"
           (cd "$output" && sha256sum -c crimsonlad-linux-x86_64.tar.gz.sha256)
           tools/smoke-linux.sh "$archive" | tee "$output/verification.txt"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crimsonlad-preview-staging
+          path: ${{ runner.temp }}/crimsonlad-verified/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-preview:
+    name: Publish the verified preview artifact
+    needs: [source-gate, preview]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crimsonlad-preview-staging
+          path: staging
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crimsonlad-linux-x86_64
-          path: ${{ runner.temp }}/crimsonlad-verified/
+          path: staging/
           if-no-files-found: error
 
   # The one check to require on main. It fails if a needed job did not pass.
   gate:
-    needs: [private-paths, preview]
+    needs: [source-gate, preview, publish-preview]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - env:
-          SOURCE: ${{ needs.private-paths.result }}
+          SOURCE: ${{ needs.source-gate.result }}
           PREVIEW: ${{ needs.preview.result }}
+          PUBLISH: ${{ needs.publish-preview.result }}
         run: |
           [ "$SOURCE" = success ]
-          [ "$PREVIEW" = success ] || [ "$PREVIEW" = skipped ]
+          case "$PREVIEW:$PUBLISH" in
+              success:success|skipped:skipped) ;;
+              *) exit 1 ;;
+          esac
