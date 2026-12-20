@@ -95,13 +95,31 @@ fi
 if ! block "$public" gate | grep -q 'needs.publish-preview.result'; then
     refuse 'The gate does not read the upload result'
 fi
-# The gate must accept exactly the paired outcomes, and must never fall back
-# to accepting anything with a bare catch-all arm.
-if ! block "$public" gate | grep -q 'success:success|skipped:skipped'; then
-    refuse 'The gate does not accept exactly success:success and skipped:skipped'
-fi
-if block "$public" gate | grep -Eq '^[[:space:]]*\*\)[[:space:]]*;;'; then
+# The gate must accept exactly the paired outcomes and must require the source
+# gate to have succeeded. Assert the whole arm set rather than a substring, so
+# an added accepting arm or a widened catch-all cannot slip through: the only
+# arms may be the known pair and a catch-all that exits non-zero.
+gate=$(block "$public" gate)
+if ! printf '%s\n' "$gate" |
+    grep -Eq '^[[:space:]]*\*\)[[:space:]]*exit 1[[:space:]]*;;[[:space:]]*$'; then
     refuse 'The gate accepts a result other than success:success or skipped:skipped'
+fi
+# Collect the whole case-arm lines, normalised and sorted. Any extra accepting
+# arm changes the set; the exact catch-all is checked above.
+arms=$(printf '%s\n' "$gate" |
+    awk '/^[[:space:]]*[^[:space:]].*[)][[:space:]]*(;;|exit 1[[:space:]]*;;)[[:space:]]*$/ {
+        sub(/^[[:space:]]*/, "")
+        sub(/[[:space:]]*$/, "")
+        print
+    }' | LC_ALL=C sort)
+want=$(printf '%s\n' 'success:success|skipped:skipped) ;;' '*) exit 1 ;;' |
+    LC_ALL=C sort)
+[ "$arms" = "$want" ] ||
+    refuse 'The gate does not accept exactly success:success and skipped:skipped'
+if ! printf '%s\n' "$gate" |
+    sed 's/^[[:space:]]*//; s/[[:space:]]*$//' |
+    grep -Fxq '[ "$SOURCE" = success ]'; then
+    refuse 'The gate does not require the source gate to succeed'
 fi
 
 # The release must wait for the source gate and both platform jobs, call the

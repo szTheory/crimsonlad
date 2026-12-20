@@ -561,20 +561,56 @@ expect_workflow_refusal 1 'The publish job does not download the release artifac
     .github/workflows/platforms.yml
 
 # The gate must accept exactly the paired outcomes and never a bare catch-all.
+# Each mutation is a realistic weakening that a substring check would miss: a
+# rewritten pair, an appended alternative, an accepting catch-all spelled four
+# ways, an extra accepting arm, a second catch-all on the same line, and the
+# source-result assertion removed or replaced.
+gate_public=.github/workflows/public-history.yml
+gate_release=.github/workflows/release.yml
+gate_platforms=.github/workflows/platforms.yml
+expect_gate_refusal() {
+    gate_message=$1
+    gate_file=$2
+    cmp -s "$gate_public" "$gate_file" && {
+        printf '%s\n' "Gate control changed nothing: $gate_file" >&2; exit 1; }
+    expect_workflow_refusal 1 "$gate_message" "$gate_file" "$gate_release" "$gate_platforms"
+}
 sed 's/success:success|skipped:skipped/success:success|failure:skipped/' \
-    .github/workflows/public-history.yml >"$scratch/public-history-gate-arms.yml"
-cmp -s .github/workflows/public-history.yml "$scratch/public-history-gate-arms.yml" && {
-    printf '%s\n' 'Gate-arms control changed nothing' >&2; exit 1; }
-expect_workflow_refusal 1 'The gate does not accept exactly success:success and skipped:skipped' \
-    "$scratch/public-history-gate-arms.yml" .github/workflows/release.yml \
-    .github/workflows/platforms.yml
+    "$gate_public" >"$scratch/public-history-gate-arms.yml"
+expect_gate_refusal 'The gate does not accept exactly success:success and skipped:skipped' \
+    "$scratch/public-history-gate-arms.yml"
+sed 's/success:success|skipped:skipped/success:success|skipped:skipped|failure:skipped/' \
+    "$gate_public" >"$scratch/public-history-gate-append.yml"
+expect_gate_refusal 'The gate does not accept exactly success:success and skipped:skipped' \
+    "$scratch/public-history-gate-append.yml"
 sed 's/\*) exit 1 ;;/*) ;;/' \
-    .github/workflows/public-history.yml >"$scratch/public-history-gate-catchall.yml"
-cmp -s .github/workflows/public-history.yml "$scratch/public-history-gate-catchall.yml" && {
-    printf '%s\n' 'Gate-catch-all control changed nothing' >&2; exit 1; }
-expect_workflow_refusal 1 'The gate accepts a result other than success:success or skipped:skipped' \
-    "$scratch/public-history-gate-catchall.yml" .github/workflows/release.yml \
-    .github/workflows/platforms.yml
+    "$gate_public" >"$scratch/public-history-gate-catchall.yml"
+expect_gate_refusal 'The gate accepts a result other than success:success or skipped:skipped' \
+    "$scratch/public-history-gate-catchall.yml"
+for catchall in 'exit 0' 'true' ':'; do
+    sed "s/\*) exit 1 ;;/*) $catchall ;;/" \
+        "$gate_public" >"$scratch/public-history-gate-catchall-$catchall.yml"
+    expect_gate_refusal 'The gate accepts a result other than success:success or skipped:skipped' \
+        "$scratch/public-history-gate-catchall-$catchall.yml"
+done
+awk '/^[[:space:]]*[*][)][[:space:]]*exit 1[[:space:]]*;;[[:space:]]*$/ {
+        print "              failure:*) ;;"
+    }
+    { print }' "$gate_public" >"$scratch/public-history-gate-extra-arm.yml"
+expect_gate_refusal 'The gate does not accept exactly success:success and skipped:skipped' \
+    "$scratch/public-history-gate-extra-arm.yml"
+sed 's/^\([[:space:]]*\)success:success|skipped:skipped) ;;$/\1success:success|skipped:skipped) ;; *) ;;/' \
+    "$gate_public" >"$scratch/public-history-gate-same-line.yml"
+expect_gate_refusal 'The gate does not accept exactly success:success and skipped:skipped' \
+    "$scratch/public-history-gate-same-line.yml"
+grep -vF '[ "$SOURCE" = success ]' \
+    "$gate_public" >"$scratch/public-history-gate-source-absent.yml"
+expect_gate_refusal 'The gate does not require the source gate to succeed' \
+    "$scratch/public-history-gate-source-absent.yml"
+sed 's/\[ "\$SOURCE" = success \]/true/' \
+    "$gate_public" >"$scratch/public-history-gate-source-true.yml"
+expect_gate_refusal 'The gate does not require the source gate to succeed' \
+    "$scratch/public-history-gate-source-true.yml"
 
 # The preview's dispatch guard has both halves, and the staging transport and
 # notes check remain named.
