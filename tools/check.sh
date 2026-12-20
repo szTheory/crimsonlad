@@ -677,6 +677,87 @@ expect_workflow_refusal 2 'usage: tools/check-workflows.sh PUBLIC_HISTORY RELEAS
     "$workflow_check"
 printf '%s\n' 'Workflow controls passed'
 
+# The hosted qualification record is in the ignored planning tree, absent from
+# a hosted checkout. The controls run everywhere against a synthetic record
+# under $scratch; the real check runs only when the record exists. Every helper
+# takes explicit arguments: $@ holds the compiler flags consumed by run_tests.
+qualification_check=$(pwd)/tools/check-qualification-record.sh
+expect_qualification_pass() {
+    status=0
+    "$qualification_check" "$@" >"$scratch/qualification.log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        cat "$scratch/qualification.log" >&2
+        printf '%s\n' "Qualification check exited $status, expected 0" >&2
+        exit 1
+    fi
+}
+expect_qualification_refusal() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$qualification_check" "$@" >"$scratch/qualification.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -qF "$message" "$scratch/qualification.log"; then
+        cat "$scratch/qualification.log" >&2
+        printf '%s\n' "Qualification check exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+cat >"$scratch/qualification.md" <<'QUALIFICATION_EOF'
+---
+phase: 25-hosted-qualification-and-audit-records
+revision: 0123456789abcdef0123456789abcdef01234567
+authorized_by: maintainer
+authorized_at: 2026-12-20
+published: false
+archive_sha256: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+retroarch_version: 1.18.0
+push_run_id: 11111111111
+dispatch_run_id: 22222222222
+---
+
+# Phase 25 - Hosted Qualification Record
+
+The maintainer authorized the push of `main` and the `workflow_dispatch` of
+`public-history.yml` on 2026-12-20. **v0.2.1 was not published.**
+
+## Push run
+
+- Run ID: 11111111111
+- Event: push
+- Revision: 0123456789abcdef0123456789abcdef01234567
+- Preview: skipped (the preview runs only on workflow_dispatch on main)
+- Artifacts: none
+
+| Job | Conclusion |
+| --- | --- |
+| source-gate | success |
+
+## Dispatch run
+
+- Run ID: 22222222222
+- Event: workflow_dispatch
+- Revision: 0123456789abcdef0123456789abcdef01234567
+- Preview: ran
+- Archive: crimsonlad-linux-x86_64
+- Archive SHA-256: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+- RetroArch version: 1.18.0
+
+| Job | Conclusion |
+| --- | --- |
+| source-gate | success |
+| Installed Linux x86-64 preview | success |
+QUALIFICATION_EOF
+expect_qualification_pass "$scratch/qualification.md"
+printf '%s\n' 'Qualification controls passed'
+
+if [ -f .planning/phases/25-hosted-qualification-and-audit-records/25-QUALIFICATION.md ]; then
+    "$qualification_check" \
+        .planning/phases/25-hosted-qualification-and-audit-records/25-QUALIFICATION.md
+else
+    printf '%s\n' 'No qualification record in this checkout; record check skipped'
+fi
+
 # Every shell entry point must parse. A broken script must be refused.
 for script in tools/*.sh; do
     sh -n "$script"
