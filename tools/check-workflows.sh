@@ -11,12 +11,12 @@ public=$1 release=$2 platforms=$3
 refuse() { printf '%s\n' "$1" >&2; exit 1; }
 
 # Fail closed: every input must be a readable, non-empty file, and the
-# platforms graph must still name all four of its jobs.
+# platforms graph must still name all of its jobs.
 for f in "$public" "$release" "$platforms"; do
     [ -f "$f" ] && [ -r "$f" ] && [ -s "$f" ] ||
         refuse "Could not read a workflow: $f"
 done
-for job in changed macos windows platforms; do
+for job in changed macos ruleset windows platforms; do
     grep -qx "  $job:" "$platforms" || refuse "platforms.yml has no $job job"
 done
 
@@ -229,6 +229,44 @@ if ! block "$release" platforms | grep -qF 'uses: ./.github/workflows/platforms.
 fi
 if ! block "$release" publish | grep -qF 'name: crimsonlad-linux-x86_64'; then
     refuse 'The publish job does not download the release artifact'
+fi
+
+# The ruleset drift job runs only for this workflow's own schedule or dispatch,
+# never during a release call, checks out the ruleset with no credentials,
+# narrows its permissions, and runs the live comparison. The rollup requires it
+# when it runs and accepts its skip when a caller invokes this workflow.
+ruleset_job=$(block "$platforms" ruleset)
+if ! printf '%s\n' "$ruleset_job" |
+    grep -qxF "    if: github.workflow == 'Platforms'"; then
+    refuse 'The ruleset job does not run only for the Platforms workflow'
+fi
+if ! printf '%s\n' "$ruleset_job" | grep -q 'uses: actions/checkout' ||
+    ! printf '%s\n' "$ruleset_job" |
+        grep -qxF '          persist-credentials: false'; then
+    refuse 'The ruleset job does not check out the ruleset'
+fi
+if ! printf '%s\n' "$ruleset_job" | grep -qxF '    permissions:' ||
+    ! printf '%s\n' "$ruleset_job" | grep -qxF '      contents: read'; then
+    refuse 'The ruleset job does not narrow its permissions'
+fi
+if ! printf '%s\n' "$ruleset_job" | grep -qxF \
+    '      - run: tools/check-ruleset.sh --live "$GITHUB_REPOSITORY" .github/rulesets/main.json'; then
+    refuse 'The ruleset job does not run the live comparison'
+fi
+if ! needs_of "$platforms" platforms | grep -qx 'ruleset'; then
+    refuse 'The platforms rollup does not require the ruleset job'
+fi
+platforms_rollup=$(block "$platforms" platforms)
+if ! printf '%s\n' "$platforms_rollup" |
+    grep -qxF '          RULESET: ${{ needs.ruleset.result }}'; then
+    refuse 'The platforms rollup does not read the ruleset result'
+fi
+if ! printf '%s\n' "$platforms_rollup" |
+    grep -qxF '          [ "$WORKFLOW" != Platforms ] || [ "$RULESET" = success ]'; then
+    refuse 'The platforms rollup does not require the drift job on a direct run'
+fi
+if grep -q '^  pull_request:' "$platforms"; then
+    refuse 'platforms.yml runs on pull_request'
 fi
 
 # Every non-local uses must be a full SHA with a version comment.

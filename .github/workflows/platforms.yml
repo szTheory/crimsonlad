@@ -57,8 +57,24 @@ jobs:
       - run: tools/check-windows.sh
         shell: bash
 
+  # The checked-in ruleset is compared to the live one. The read needs the
+  # network and the repository identity, so this job runs only on this
+  # workflow's own schedule or dispatch: github.workflow is the caller's name
+  # inside a workflow_call, so a release call sees "Release" and skips it.
+  ruleset:
+    if: github.workflow == 'Platforms'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/check-ruleset.sh --live "$GITHUB_REPOSITORY" .github/rulesets/main.json
+
   platforms:
-    needs: [changed, macos, windows]
+    needs: [changed, macos, windows, ruleset]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -68,6 +84,9 @@ jobs:
           RUN: ${{ needs.changed.outputs.run }}
           MACOS: ${{ needs.macos.result }}
           WINDOWS: ${{ needs.windows.result }}
+          WORKFLOW: ${{ github.workflow }}
+          RULESET: ${{ needs.ruleset.result }}
         run: |
           [ "$CHANGED" = success ]
           [ "$RUN" = false ] || { [ "$MACOS" = success ] && [ "$WINDOWS" = success ]; }
+          [ "$WORKFLOW" != Platforms ] || [ "$RULESET" = success ]

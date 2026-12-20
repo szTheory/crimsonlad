@@ -765,6 +765,74 @@ expect_workflow_refusal 1 'platforms.yml has no windows job' \
     .github/workflows/public-history.yml .github/workflows/release.yml \
     "$scratch/platforms-no-windows.yml"
 
+# The drift job's guard, checkout, permissions and command, and the rollup's
+# requirement on it, are each broken on a scratch copy. The tracked workflow is
+# never edited.
+platforms_source=.github/workflows/platforms.yml
+expect_platforms_refusal() {
+    platforms_message=$1
+    platforms_file=$2
+    cmp -s "$platforms_source" "$platforms_file" && {
+        printf '%s\n' "Platforms control changed nothing: $platforms_file" >&2
+        exit 1
+    }
+    expect_workflow_refusal 1 "$platforms_message" \
+        .github/workflows/public-history.yml .github/workflows/release.yml \
+        "$platforms_file"
+}
+awk '
+    $0 == "  ruleset:" { inside = 1; next }
+    inside && /^  [A-Za-z0-9_-]+:$/ { inside = 0 }
+    inside { next }
+    { print }
+' "$platforms_source" >"$scratch/platforms-no-ruleset.yml"
+expect_platforms_refusal 'platforms.yml has no ruleset job' \
+    "$scratch/platforms-no-ruleset.yml"
+sed "s/^    if: github.workflow == 'Platforms'\$/    if: github.event_name == 'workflow_dispatch'/" \
+    "$platforms_source" >"$scratch/platforms-ruleset-guard.yml"
+expect_platforms_refusal 'The ruleset job does not run only for the Platforms workflow' \
+    "$scratch/platforms-ruleset-guard.yml"
+awk '
+    $0 == "  ruleset:" { inruleset = 1; print; next }
+    inruleset && /^  [A-Za-z0-9_-]+:$/ { inruleset = 0 }
+    inruleset && /^      - uses: actions\/checkout@/ { skip = 1 }
+    inruleset && skip && /^          persist-credentials: false$/ { skip = 0; next }
+    inruleset && skip { next }
+    { print }
+' "$platforms_source" >"$scratch/platforms-no-ruleset-checkout.yml"
+expect_platforms_refusal 'The ruleset job does not check out the ruleset' \
+    "$scratch/platforms-no-ruleset-checkout.yml"
+awk '
+    $0 == "  ruleset:" { inruleset = 1; print; next }
+    inruleset && /^  [A-Za-z0-9_-]+:$/ { inruleset = 0 }
+    inruleset && /^    permissions:$/ { skip = 1; next }
+    inruleset && skip && /^      contents: read$/ { skip = 0; next }
+    inruleset && skip { next }
+    { print }
+' "$platforms_source" >"$scratch/platforms-no-ruleset-permissions.yml"
+expect_platforms_refusal 'The ruleset job does not narrow its permissions' \
+    "$scratch/platforms-no-ruleset-permissions.yml"
+sed 's|^      - run: tools/check-ruleset.sh --live "$GITHUB_REPOSITORY" .github/rulesets/main.json$|      - run: echo skipped|' \
+    "$platforms_source" >"$scratch/platforms-no-live-comparison.yml"
+expect_platforms_refusal 'The ruleset job does not run the live comparison' \
+    "$scratch/platforms-no-live-comparison.yml"
+sed 's/^    needs: \[changed, macos, windows, ruleset\]$/    needs: [changed, macos, windows]/' \
+    "$platforms_source" >"$scratch/platforms-no-ruleset-needs.yml"
+expect_platforms_refusal 'The platforms rollup does not require the ruleset job' \
+    "$scratch/platforms-no-ruleset-needs.yml"
+grep -vF '          RULESET: ${{ needs.ruleset.result }}' \
+    "$platforms_source" >"$scratch/platforms-no-ruleset-result.yml"
+expect_platforms_refusal 'The platforms rollup does not read the ruleset result' \
+    "$scratch/platforms-no-ruleset-result.yml"
+grep -vF '          [ "$WORKFLOW" != Platforms ] || [ "$RULESET" = success ]' \
+    "$platforms_source" >"$scratch/platforms-no-ruleset-guard-line.yml"
+expect_platforms_refusal 'The platforms rollup does not require the drift job on a direct run' \
+    "$scratch/platforms-no-ruleset-guard-line.yml"
+awk '/^on:$/ { print; print "  pull_request:"; next } { print }' \
+    "$platforms_source" >"$scratch/platforms-pull-request.yml"
+expect_platforms_refusal 'platforms.yml runs on pull_request' \
+    "$scratch/platforms-pull-request.yml"
+
 expect_workflow_refusal 2 'usage: tools/check-workflows.sh PUBLIC_HISTORY RELEASE PLATFORMS' \
     "$workflow_check"
 printf '%s\n' 'Workflow controls passed'
@@ -965,6 +1033,46 @@ expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check"
 expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check" --static
 expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check" --compare "$ruleset_source"
 expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check" --live
+
+# The compare mode accepts the tracked projection, refuses a drifted value and
+# a nonzero bypass count, accepts the unauthenticated bypass visibility gap
+# with an explicit note, and fails closed on an unreadable projection.
+"$ruleset_check" --project "$ruleset_source" >"$scratch/ruleset-live.txt"
+expect_ruleset_pass --compare "$scratch/ruleset-live.txt" "$ruleset_source"
+if ! grep -qx 'Live ruleset matches' "$scratch/ruleset.log"; then
+    cat "$scratch/ruleset.log" >&2
+    printf '%s\n' 'Ruleset compare did not print the pass line' >&2
+    exit 1
+fi
+sed 's/^enforcement=disabled$/enforcement=active/' \
+    "$scratch/ruleset-live.txt" >"$scratch/ruleset-live-enforcement.txt"
+cmp -s "$scratch/ruleset-live.txt" "$scratch/ruleset-live-enforcement.txt" && {
+    printf '%s\n' 'Ruleset control changed nothing: live-enforcement' >&2; exit 1; }
+expect_ruleset_refusal 1 'The live ruleset differs: enforcement' \
+    --compare "$scratch/ruleset-live-enforcement.txt" "$ruleset_source"
+sed 's/^bypass_actors=0$/bypass_actors=1/' \
+    "$scratch/ruleset-live.txt" >"$scratch/ruleset-live-bypass.txt"
+cmp -s "$scratch/ruleset-live.txt" "$scratch/ruleset-live-bypass.txt" && {
+    printf '%s\n' 'Ruleset control changed nothing: live-bypass' >&2; exit 1; }
+expect_ruleset_refusal 1 'The live ruleset has a bypass actor' \
+    --compare "$scratch/ruleset-live-bypass.txt" "$ruleset_source"
+sed 's/^bypass_actors=0$/bypass_actors=unverifiable/' \
+    "$scratch/ruleset-live.txt" >"$scratch/ruleset-live-unverifiable.txt"
+cmp -s "$scratch/ruleset-live.txt" "$scratch/ruleset-live-unverifiable.txt" && {
+    printf '%s\n' 'Ruleset control changed nothing: live-unverifiable' >&2; exit 1; }
+expect_ruleset_pass --compare "$scratch/ruleset-live-unverifiable.txt" \
+    "$ruleset_source"
+if ! grep -qF 'Note: the live ruleset does not expose bypass_actors; the static check pins it empty' \
+    "$scratch/ruleset.log"; then
+    cat "$scratch/ruleset.log" >&2
+    printf '%s\n' 'Ruleset compare did not print the bypass visibility note' >&2
+    exit 1
+fi
+: >"$scratch/ruleset-empty-projection.txt"
+cmp -s "$scratch/ruleset-live.txt" "$scratch/ruleset-empty-projection.txt" && {
+    printf '%s\n' 'Ruleset control changed nothing: empty-projection' >&2; exit 1; }
+expect_ruleset_refusal 2 'Could not read the live projection' \
+    --compare "$scratch/ruleset-empty-projection.txt" "$ruleset_source"
 printf '%s\n' 'Ruleset controls passed'
 
 # The hosted qualification record is in the ignored planning tree, absent from
