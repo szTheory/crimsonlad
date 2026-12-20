@@ -921,6 +921,42 @@ cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-revision.md" && {
 expect_qualification_refusal 1 'The dispatch run does not name the record revision' \
     "$scratch/q-dispatch-revision.md"
 
+# The dispatch section's digest and version must match the frontmatter, so a
+# contradictory digest or a missing evidence line is refused.
+awk '
+    $0 == "## Dispatch run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^- Archive SHA-256: / {
+        sub(/^- Archive SHA-256: .*/, "- Archive SHA-256: 0000000000000000000000000000000000000000000000000000000000000000") }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-dispatch-digest-mismatch.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-digest-mismatch.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-digest-mismatch' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run does not name the record archive digest' \
+    "$scratch/q-dispatch-digest-mismatch.md"
+
+awk '
+    $0 == "## Dispatch run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^- Archive SHA-256: / { next }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-dispatch-no-digest.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-no-digest.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-no-digest' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run does not name the record archive digest' \
+    "$scratch/q-dispatch-no-digest.md"
+
+awk '
+    $0 == "## Dispatch run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^- RetroArch version: / { next }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-dispatch-no-retroarch.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-no-retroarch.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-no-retroarch' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run does not name the record RetroArch version' \
+    "$scratch/q-dispatch-no-retroarch.md"
+
 awk '
     $0 == "## Push run" { inside = 1; print; next }
     inside && /^## / { inside = 0 }

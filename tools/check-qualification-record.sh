@@ -93,6 +93,16 @@ dispatch_revision=$(printf '%s\n' "$dispatch" | sed -n 's/^- Revision: *//p')
 [ "$dispatch_revision" = "$revision" ] ||
     refuse 'The dispatch run does not name the record revision'
 
+# The dispatch section carries the release evidence, so its archive digest and
+# RetroArch version must match the frontmatter exactly. An absent or
+# contradictory line is an incomplete record.
+dispatch_digest=$(printf '%s\n' "$dispatch" | sed -n 's/^- Archive SHA-256: *//p')
+[ "$dispatch_digest" = "$archive_sha256" ] ||
+    refuse 'The dispatch run does not name the record archive digest'
+dispatch_version=$(printf '%s\n' "$dispatch" | sed -n 's/^- RetroArch version: *//p')
+[ "$dispatch_version" = "$retroarch_version" ] ||
+    refuse 'The dispatch run does not name the record RetroArch version'
+
 # A failed or cancelled job is not qualification evidence. The accepted
 # conclusion set is exactly success or skipped, and the rows that carry the
 # evidence must be successful in the section that should own them.
