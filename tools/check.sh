@@ -769,6 +769,46 @@ expect_workflow_refusal 2 'usage: tools/check-workflows.sh PUBLIC_HISTORY RELEAS
     "$workflow_check"
 printf '%s\n' 'Workflow controls passed'
 
+# The checked-in ruleset is the single description of the required shape. The
+# offline static projection is validated here; the live comparison runs only in
+# the hosted drift job, because it needs the network and the repository
+# identity. Each asserted field and fail-closed path gets its own mutation in
+# the next block.
+ruleset_check=$(pwd)/tools/check-ruleset.sh
+expect_ruleset_pass() {
+    status=0
+    "$ruleset_check" "$@" >"$scratch/ruleset.log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        cat "$scratch/ruleset.log" >&2
+        printf '%s\n' "Ruleset check exited $status, expected 0" >&2
+        exit 1
+    fi
+}
+expect_ruleset_refusal() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$ruleset_check" "$@" >"$scratch/ruleset.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -qF "$message" "$scratch/ruleset.log"; then
+        cat "$scratch/ruleset.log" >&2
+        printf '%s\n' "Ruleset check exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+expect_ruleset_pass --static .github/rulesets/main.json
+if ! grep -qx 'Ruleset shape matches' "$scratch/ruleset.log"; then
+    cat "$scratch/ruleset.log" >&2
+    printf '%s\n' 'Ruleset check did not print the pass line' >&2
+    exit 1
+fi
+projection_count=$("$ruleset_check" --project .github/rulesets/main.json | wc -l | tr -d ' ')
+if [ "$projection_count" -ne 21 ]; then
+    printf '%s\n' "Ruleset projection has $projection_count lines, expected 21" >&2
+    exit 1
+fi
+printf '%s\n' 'Ruleset controls passed'
+
 # The hosted qualification record is in the ignored planning tree, absent from
 # a hosted checkout. The controls run everywhere against a synthetic record
 # under $scratch; the real check runs only when the record exists. Every helper
