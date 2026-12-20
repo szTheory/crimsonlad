@@ -3,9 +3,10 @@ set -eu
 export LC_ALL=C
 
 # The hosted qualification record is authored locally after the authorized push
-# and dispatch. It is untrusted input: every required field is read with a
-# one-match-or-refuse helper, and each run section is cross-checked against the
-# frontmatter so a green push cannot be read as release evidence.
+# and dispatch. It is untrusted input: every required field is read from the
+# frontmatter with a one-match-or-refuse helper, and each run section is
+# cross-checked against the frontmatter so a green push cannot be read as
+# release evidence.
 [ "$#" -eq 1 ] || {
     printf '%s\n' 'usage: tools/check-qualification-record.sh RECORD' >&2
     exit 2
@@ -19,9 +20,22 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
     exit 2
 }
 
-# Extract one frontmatter field, requiring exactly one non-empty value.
+# Extract one frontmatter field (the lines between the first two `---`
+# delimiters), requiring exactly one non-empty value. A body line never
+# satisfies a field.
 field() {
-    field_value=$(sed -n "s/^$1: *//p" "$record")
+    field_value=$(awk -v key="$1" '
+        NR == 1 && $0 == "---" { frontmatter = 1; next }
+        frontmatter && $0 == "---" { exit }
+        frontmatter {
+            prefix = key ":"
+            if (index($0, prefix) == 1) {
+                value = substr($0, length(prefix) + 1)
+                sub(/^[ ]*/, "", value)
+                print value
+            }
+        }
+    ' "$record")
     field_count=$(printf '%s\n' "$field_value" | sed '/^$/d' | wc -l | tr -d ' ')
     [ "$field_count" -eq 1 ] || refuse "$2"
 }

@@ -759,6 +759,21 @@ cmp -s "$scratch/qualification.md" "$scratch/q-no-revision.md" && {
 expect_qualification_refusal 1 'The qualification record has no revision' \
     "$scratch/q-no-revision.md"
 
+# A body line must not satisfy a frontmatter field: delete the frontmatter
+# revision and add a same-named line in the body.
+awk '
+    NR == 1 && $0 == "---" { frontmatter = 1; print; next }
+    frontmatter && $0 == "---" {
+        frontmatter = 0; print; print ""
+        print "revision: 0123456789abcdef0123456789abcdef01234567"; next }
+    frontmatter && /^revision:/ { next }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-body-revision.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-body-revision.md" && {
+    printf '%s\n' 'Qualification control changed nothing: body-revision' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no revision' \
+    "$scratch/q-body-revision.md"
+
 sed 's/^revision: .*/revision: 0123456789abcdef0123456789abcdef0123456/' \
     "$scratch/qualification.md" >"$scratch/q-short-revision.md"
 cmp -s "$scratch/qualification.md" "$scratch/q-short-revision.md" && {
