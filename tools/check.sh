@@ -956,6 +956,179 @@ else
     printf '%s\n' 'No qualification record in this checkout; record check skipped'
 fi
 
+# The v0.13 archive and its requirements are in the ignored planning tree,
+# absent from a hosted checkout. The controls run everywhere against a
+# synthetic fixture under $scratch; the real check runs only when the archive
+# exists. Every helper takes explicit arguments: $@ holds the compiler flags.
+records_check=$(pwd)/tools/check-records.sh
+expect_records_pass() {
+    status=0
+    "$records_check" "$@" >"$scratch/records.log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        cat "$scratch/records.log" >&2
+        printf '%s\n' "Records check exited $status, expected 0" >&2
+        exit 1
+    fi
+}
+expect_records_refusal() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$records_check" "$@" >"$scratch/records.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -qF "$message" "$scratch/records.log"; then
+        cat "$scratch/records.log" >&2
+        printf '%s\n' "Records check exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+
+# A self-contained synthetic archive and requirements table, using the directory
+# names tools/check-records.sh resolves. AA-01 and AA-03 are both Complete for
+# Phase 19, so removing one leaves a non-empty list and reaches the missing-ID
+# refusal; AA-02 is Deferred, so listing it must be refused as not-complete.
+records_base=$scratch/records-base
+mkdir -p "$records_base/19-es-de-route-and-archive" \
+    "$records_base/20-built-in-deck-controls-and-quit" \
+    "$records_base/21-deck-qualification-and-release"
+cat >"$scratch/records-requirements.md" <<'RECORDS_REQUIREMENTS_EOF'
+# Synthetic requirements
+
+## Traceability
+
+| Requirement | Phase | Status |
+| --- | --- | --- |
+| AA-01 | Phase 19 | Complete |
+| AA-03 | Phase 19 | Complete |
+| AA-02 | Phase 19 | Deferred (999.8) |
+| BB-01 | Phase 20 | Complete |
+| CC-01 | Phase 21 | Complete |
+RECORDS_REQUIREMENTS_EOF
+printf '%s\n' '---' 'status: validated' '---' \
+    >"$records_base/19-es-de-route-and-archive/19-VALIDATION.md"
+printf '%s\n' '---' 'status: validated' '---' \
+    >"$records_base/20-built-in-deck-controls-and-quit/20-VALIDATION.md"
+printf '%s\n' '---' 'status: validated' '---' \
+    >"$records_base/21-deck-qualification-and-release/21-VALIDATION.md"
+printf '%s\n' 'requirements-completed: [AA-01, AA-03]' \
+    >"$records_base/19-es-de-route-and-archive/19-SUMMARY.md"
+printf '%s\n' 'requirements-completed: [BB-01]' \
+    >"$records_base/20-built-in-deck-controls-and-quit/20-SUMMARY.md"
+printf '%s\n' 'requirements-completed: [CC-01]' \
+    >"$records_base/21-deck-qualification-and-release/21-SUMMARY.md"
+expect_records_pass "$records_base" "$scratch/records-requirements.md"
+if ! grep -qx 'v0.13 records passed' "$scratch/records.log"; then
+    cat "$scratch/records.log" >&2
+    printf '%s\n' 'Records pass control did not print the pass line' >&2
+    exit 1
+fi
+
+# One control per refusal. Each mutation runs on a copy under $scratch and is
+# guarded by a changed-nothing check, so a mutation that matches nothing fails
+# the gate instead of silently proving the wrong thing.
+cp -R "$records_base" "$scratch/records-no-validation"
+rm -- "$scratch/records-no-validation/19-es-de-route-and-archive/19-VALIDATION.md"
+if [ ! -f "$records_base/19-es-de-route-and-archive/19-VALIDATION.md" ] ||
+    [ -f "$scratch/records-no-validation/19-es-de-route-and-archive/19-VALIDATION.md" ]; then
+    printf '%s\n' 'Records control changed nothing: no-validation' >&2
+    exit 1
+fi
+expect_records_refusal 1 'Phase 19 has no validation record' \
+    "$scratch/records-no-validation" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-no-summary"
+rm -- "$scratch/records-no-summary/19-es-de-route-and-archive/19-SUMMARY.md"
+if [ ! -f "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" ] ||
+    [ -f "$scratch/records-no-summary/19-es-de-route-and-archive/19-SUMMARY.md" ]; then
+    printf '%s\n' 'Records control changed nothing: no-summary' >&2
+    exit 1
+fi
+expect_records_refusal 1 'Phase 19 has no summary' \
+    "$scratch/records-no-summary" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-no-status"
+sed '/^status: /d' "$records_base/19-es-de-route-and-archive/19-VALIDATION.md" \
+    >"$scratch/records-no-status/19-es-de-route-and-archive/19-VALIDATION.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-VALIDATION.md" \
+    "$scratch/records-no-status/19-es-de-route-and-archive/19-VALIDATION.md" && {
+    printf '%s\n' 'Records control changed nothing: no-status' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 validation record has no status' \
+    "$scratch/records-no-status" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-draft"
+sed 's/^status: validated$/status: draft/' \
+    "$records_base/19-es-de-route-and-archive/19-VALIDATION.md" \
+    >"$scratch/records-draft/19-es-de-route-and-archive/19-VALIDATION.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-VALIDATION.md" \
+    "$scratch/records-draft/19-es-de-route-and-archive/19-VALIDATION.md" && {
+    printf '%s\n' 'Records control changed nothing: draft' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 validation record is a draft' \
+    "$scratch/records-draft" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-pending"
+sed 's/^status: validated$/status: pending/' \
+    "$records_base/19-es-de-route-and-archive/19-VALIDATION.md" \
+    >"$scratch/records-pending/19-es-de-route-and-archive/19-VALIDATION.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-VALIDATION.md" \
+    "$scratch/records-pending/19-es-de-route-and-archive/19-VALIDATION.md" && {
+    printf '%s\n' 'Records control changed nothing: pending' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 validation record is not validated' \
+    "$scratch/records-pending" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-empty-ids"
+sed 's/^requirements-completed: .*/requirements-completed: []/' \
+    "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    >"$scratch/records-empty-ids/19-es-de-route-and-archive/19-SUMMARY.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    "$scratch/records-empty-ids/19-es-de-route-and-archive/19-SUMMARY.md" && {
+    printf '%s\n' 'Records control changed nothing: empty-ids' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 summary has no requirement IDs' \
+    "$scratch/records-empty-ids" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-unknown-id"
+sed 's/^requirements-completed: \[AA-01, AA-03\]$/requirements-completed: [AA-01, AA-03, FOO-99]/' \
+    "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    >"$scratch/records-unknown-id/19-es-de-route-and-archive/19-SUMMARY.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    "$scratch/records-unknown-id/19-es-de-route-and-archive/19-SUMMARY.md" && {
+    printf '%s\n' 'Records control changed nothing: unknown-id' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 summary names an unknown requirement: FOO-99' \
+    "$scratch/records-unknown-id" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-deferred-id"
+sed 's/^requirements-completed: \[AA-01, AA-03\]$/requirements-completed: [AA-01, AA-02, AA-03]/' \
+    "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    >"$scratch/records-deferred-id/19-es-de-route-and-archive/19-SUMMARY.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    "$scratch/records-deferred-id/19-es-de-route-and-archive/19-SUMMARY.md" && {
+    printf '%s\n' 'Records control changed nothing: deferred-id' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 summary lists AA-02, which the traceability does not mark complete for Phase 19' \
+    "$scratch/records-deferred-id" "$scratch/records-requirements.md"
+
+cp -R "$records_base" "$scratch/records-missing-id"
+sed 's/^requirements-completed: \[AA-01, AA-03\]$/requirements-completed: [AA-03]/' \
+    "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    >"$scratch/records-missing-id/19-es-de-route-and-archive/19-SUMMARY.md"
+cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
+    "$scratch/records-missing-id/19-es-de-route-and-archive/19-SUMMARY.md" && {
+    printf '%s\n' 'Records control changed nothing: missing-id' >&2; exit 1; }
+expect_records_refusal 1 'Phase 19 summary does not list AA-01' \
+    "$scratch/records-missing-id" "$scratch/records-requirements.md"
+
+expect_records_refusal 2 'Could not read the v0.13 archive:' \
+    "$scratch/absent-records-archive" "$scratch/records-requirements.md"
+expect_records_refusal 2 'Could not read the v0.13 requirements' \
+    "$records_base" "$scratch/absent-records-requirements.md"
+expect_records_refusal 2 'usage: tools/check-records.sh ARCHIVE REQUIREMENTS'
+printf '%s\n' 'Records controls passed'
+
+if [ -d .planning/milestones/v0.13-phases ]; then
+    "$records_check" .planning/milestones/v0.13-phases \
+        .planning/milestones/v0.13-REQUIREMENTS.md
+else
+    printf '%s\n' 'No v0.13 archive in this checkout; records check skipped'
+fi
+
 # Every shell entry point must parse. A broken script must be refused.
 for script in tools/*.sh; do
     sh -n "$script"

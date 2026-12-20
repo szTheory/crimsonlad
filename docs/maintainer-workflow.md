@@ -73,3 +73,13 @@ publishing it.
 notes, and `release.yml` passes the file with `--notes-file`. The preview runs
 in parallel with the source gate. `publish-preview` needs both checks and
 uploads the release-named artifact only after they pass.
+
+`tools/check-records.sh` and `tools/check-qualification-record.sh` refuse the
+specific record gaps their phases name. The records check refuses a missing or
+draft v0.13 validation record and a summary whose requirement IDs do not match
+the traceability; the qualification check refuses a missing field or a
+conflated push and dispatch run. Both run their mutation controls in every
+checkout against synthetic fixtures, so the hosted gate proves each refusal
+without the planning tree. Their real targets are the ignored v0.13 archive and
+the ignored qualification record; each real check runs only when its target is
+present and prints an explicit skip line otherwise.
