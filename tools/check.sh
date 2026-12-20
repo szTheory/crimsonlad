@@ -641,6 +641,69 @@ awk '
 expect_gate_refusal 'The workflow has no pr-title job' \
     "$scratch/public-history-no-title.yml"
 
+# The title job's posture and grammar are each pinned by a mutation that first
+# changes a scratch copy.
+sed 's/^    permissions: {}$/    permissions:/' \
+    "$gate_public" >"$scratch/pr-title-permissions.yml"
+expect_gate_refusal 'The pr-title job does not run with read-only permissions' \
+    "$scratch/pr-title-permissions.yml"
+awk '/^  pr-title:$/ { inside = 1 }
+    inside && /^      - env:$/ && !done {
+        print "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+        done = 1
+    }
+    { print }' "$gate_public" >"$scratch/pr-title-checkout.yml"
+expect_gate_refusal 'The pr-title job checks out code' \
+    "$scratch/pr-title-checkout.yml"
+awk '/^          set -eu$/ {
+        print
+        print "          echo \"${{ github.event.pull_request.title }}\""
+        next
+    }
+    { print }' "$gate_public" >"$scratch/pr-title-interpolated.yml"
+expect_gate_refusal 'The pr-title job reads the title outside its environment' \
+    "$scratch/pr-title-interpolated.yml"
+sed 's/^    types: \[opened, synchronize, reopened, edited\]$/    types: [opened, synchronize, reopened]/' \
+    "$gate_public" >"$scratch/pr-title-no-edited.yml"
+expect_gate_refusal 'The pull_request trigger does not include edited' \
+    "$scratch/pr-title-no-edited.yml"
+sed '/wc -l/d' \
+    "$gate_public" >"$scratch/pr-title-no-newline-guard.yml"
+expect_gate_refusal 'The pr-title job does not refuse a multi-line title' \
+    "$scratch/pr-title-no-newline-guard.yml"
+awk '/^  gate:$/ { print; print "    name: gate"; next } { print }' \
+    "$gate_public" >"$scratch/gate-named.yml"
+expect_gate_refusal 'The gate job has a name, which changes the required context' \
+    "$scratch/gate-named.yml"
+sed "s/^[[:space:]]*pattern='.*'\$/          pattern='.*'/" \
+    "$gate_public" >"$scratch/pr-title-any-pattern.yml"
+expect_gate_refusal 'The pr-title pattern accepted a non-conforming title: Add the thing' \
+    "$scratch/pr-title-any-pattern.yml"
+sed 's/|revert|/|/' \
+    "$gate_public" >"$scratch/pr-title-no-revert.yml"
+expect_gate_refusal 'The pr-title pattern refused a conforming title: revert: undo the thing' \
+    "$scratch/pr-title-no-revert.yml"
+awk '/^  pr-title:$/ { print; print "    name: pr title"; next } { print }' \
+    "$gate_public" >"$scratch/pr-title-named.yml"
+expect_gate_refusal 'The pr-title job has a name, which changes the check context' \
+    "$scratch/pr-title-named.yml"
+sed "s/^    if: github.event_name == 'pull_request'\$/    if: always()/" \
+    "$gate_public" >"$scratch/pr-title-always.yml"
+expect_gate_refusal 'The pr-title job does not run only on pull_request' \
+    "$scratch/pr-title-always.yml"
+awk '/^  pull_request:$/ { print; print "    branches: [main]"; next } { print }' \
+    "$gate_public" >"$scratch/pull-request-branches.yml"
+expect_gate_refusal 'The pull_request trigger has a branches filter' \
+    "$scratch/pull-request-branches.yml"
+sed 's/needs\.pr-title\.result/needs.preview.result/' \
+    "$gate_public" >"$scratch/gate-no-title-result.yml"
+expect_gate_refusal 'The gate does not read the pr-title result' \
+    "$scratch/gate-no-title-result.yml"
+sed '/^          EVENT: \${{ github.event_name }}$/d' \
+    "$gate_public" >"$scratch/gate-no-event.yml"
+expect_gate_refusal 'The gate does not read the event name' \
+    "$scratch/gate-no-event.yml"
+
 # The preview's dispatch guard has both halves, and the staging transport and
 # notes check remain named.
 sed "s| && github.ref == 'refs/heads/main'||" \
