@@ -93,11 +93,31 @@ dispatch_revision=$(printf '%s\n' "$dispatch" | sed -n 's/^- Revision: *//p')
 [ "$dispatch_revision" = "$revision" ] ||
     refuse 'The dispatch run does not name the record revision'
 
+# A failed or cancelled job is not qualification evidence. The accepted
+# conclusion set is exactly success or skipped, and the rows that carry the
+# evidence must be successful in the section that should own them.
+if printf '%s\n' "$push" |
+    grep -Eq '^\| [^|]+ \| (failure|cancelled) \|'; then
+    refuse 'The push run records a failed or cancelled job'
+fi
+if printf '%s\n' "$dispatch" |
+    grep -Eq '^\| [^|]+ \| (failure|cancelled) \|'; then
+    refuse 'The dispatch run records a failed or cancelled job'
+fi
 printf '%s\n' "$push" |
-    grep -Eq '^\| [^|]+ \| (success|skipped|failure|cancelled) \|' ||
+    grep -Eq '^\| [^|]+ \| (success|skipped) \|' ||
     refuse 'The push run has no per-job conclusions'
 printf '%s\n' "$dispatch" |
-    grep -Eq '^\| [^|]+ \| (success|skipped|failure|cancelled) \|' ||
+    grep -Eq '^\| [^|]+ \| (success|skipped) \|' ||
     refuse 'The dispatch run has no per-job conclusions'
+printf '%s\n' "$push" |
+    grep -Eq '^\| source-gate \| success \|' ||
+    refuse 'The push run did not record a successful source gate'
+printf '%s\n' "$dispatch" |
+    grep -Eq '^\| source-gate \| success \|' ||
+    refuse 'The dispatch run did not record a successful source gate'
+printf '%s\n' "$dispatch" |
+    grep -Eq '^\| Installed Linux x86-64 preview \| success \|' ||
+    refuse 'The dispatch run did not record a successful installed preview'
 
 printf '%s\n' 'Qualification record passed'

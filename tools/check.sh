@@ -943,6 +943,31 @@ cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-no-conclusions.md" && {
 expect_qualification_refusal 1 'The dispatch run has no per-job conclusions' \
     "$scratch/q-dispatch-no-conclusions.md"
 
+# A failed source gate and a fully cancelled dispatch section are not
+# qualification evidence, even though they carry conclusion rows.
+awk '
+    $0 == "## Push run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^\| source-gate \| success \|/ {
+        sub(/\| success \|/, "| failure |") }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-push-gate-failure.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-push-gate-failure.md" && {
+    printf '%s\n' 'Qualification control changed nothing: push-gate-failure' >&2; exit 1; }
+expect_qualification_refusal 1 'The push run records a failed or cancelled job' \
+    "$scratch/q-push-gate-failure.md"
+
+awk '
+    $0 == "## Dispatch run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside { gsub(/success|skipped/, "cancelled") }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-dispatch-cancelled.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-cancelled.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-cancelled' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run records a failed or cancelled job' \
+    "$scratch/q-dispatch-cancelled.md"
+
 expect_qualification_refusal 2 'Could not read the qualification record' \
     "$scratch/absent-qualification.md"
 expect_qualification_refusal 2 'usage: tools/check-qualification-record.sh RECORD'
