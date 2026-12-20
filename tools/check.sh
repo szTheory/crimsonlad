@@ -749,6 +749,204 @@ The maintainer authorized the push of `main` and the `workflow_dispatch` of
 | Installed Linux x86-64 preview | success |
 QUALIFICATION_EOF
 expect_qualification_pass "$scratch/qualification.md"
+
+# One mutation control per refusal. Each mutation runs on a copy under $scratch
+# and is guarded by a changed-nothing check, so a mutation that matches nothing
+# fails the gate instead of silently proving the wrong thing.
+sed 's/^revision: .*/revision:/' "$scratch/qualification.md" >"$scratch/q-no-revision.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-revision.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-revision' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no revision' \
+    "$scratch/q-no-revision.md"
+
+sed 's/^revision: .*/revision: 0123456789abcdef0123456789abcdef0123456/' \
+    "$scratch/qualification.md" >"$scratch/q-short-revision.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-short-revision.md" && {
+    printf '%s\n' 'Qualification control changed nothing: short-revision' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record revision is not a full SHA' \
+    "$scratch/q-short-revision.md"
+
+sed 's/^authorized_by: .*/authorized_by:/' "$scratch/qualification.md" \
+    >"$scratch/q-no-authorization.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-authorization.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-authorization' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no authorization' \
+    "$scratch/q-no-authorization.md"
+
+sed 's/^authorized_at: .*/authorized_at:/' "$scratch/qualification.md" \
+    >"$scratch/q-no-auth-date.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-auth-date.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-auth-date' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no authorization date' \
+    "$scratch/q-no-auth-date.md"
+
+sed 's/^published: false/published: true/' "$scratch/qualification.md" \
+    >"$scratch/q-published-true.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-published-true.md" && {
+    printf '%s\n' 'Qualification control changed nothing: published-true' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record does not state that v0.2.1 was not published' \
+    "$scratch/q-published-true.md"
+
+sed '/v0\.2\.1 was not published/d' "$scratch/qualification.md" \
+    >"$scratch/q-not-published-removed.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-not-published-removed.md" && {
+    printf '%s\n' 'Qualification control changed nothing: not-published-removed' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record does not state that v0.2.1 was not published' \
+    "$scratch/q-not-published-removed.md"
+
+sed 's/^archive_sha256: .*/archive_sha256:/' "$scratch/qualification.md" \
+    >"$scratch/q-no-digest.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-digest.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-digest' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no archive digest' \
+    "$scratch/q-no-digest.md"
+
+sed 's/^archive_sha256: .*/archive_sha256: abcdef0123456789abcdef0123456789abcdef0123456789abcdef012345678/' \
+    "$scratch/qualification.md" >"$scratch/q-short-digest.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-short-digest.md" && {
+    printf '%s\n' 'Qualification control changed nothing: short-digest' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record archive digest is not a SHA-256' \
+    "$scratch/q-short-digest.md"
+
+sed 's/^retroarch_version: .*/retroarch_version:/' "$scratch/qualification.md" \
+    >"$scratch/q-no-retroarch.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-retroarch.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-retroarch' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no RetroArch version' \
+    "$scratch/q-no-retroarch.md"
+
+sed 's/^push_run_id: .*/push_run_id:/' "$scratch/qualification.md" \
+    >"$scratch/q-no-push-run.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-push-run.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-push-run' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no push run' \
+    "$scratch/q-no-push-run.md"
+
+sed 's/^dispatch_run_id: .*/dispatch_run_id:/' "$scratch/qualification.md" \
+    >"$scratch/q-no-dispatch-run.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-dispatch-run.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-dispatch-run' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no dispatch run' \
+    "$scratch/q-no-dispatch-run.md"
+
+sed 's/^push_run_id: .*/push_run_id: notanumber/' "$scratch/qualification.md" \
+    >"$scratch/q-push-not-number.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-push-not-number.md" && {
+    printf '%s\n' 'Qualification control changed nothing: push-not-number' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record push run ID is not a number' \
+    "$scratch/q-push-not-number.md"
+
+sed 's/^dispatch_run_id: .*/dispatch_run_id: notanumber/' "$scratch/qualification.md" \
+    >"$scratch/q-dispatch-not-number.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-not-number.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-not-number' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record dispatch run ID is not a number' \
+    "$scratch/q-dispatch-not-number.md"
+
+sed 's/^dispatch_run_id: .*/dispatch_run_id: 11111111111/' "$scratch/qualification.md" \
+    >"$scratch/q-equal-ids.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-equal-ids.md" && {
+    printf '%s\n' 'Qualification control changed nothing: equal-ids' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record conflates the push and dispatch runs' \
+    "$scratch/q-equal-ids.md"
+
+sed 's/^- Run ID: 11111111111$/- Run ID: 99999999999/' "$scratch/qualification.md" \
+    >"$scratch/q-section-id.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-section-id.md" && {
+    printf '%s\n' 'Qualification control changed nothing: section-id' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record conflates the push and dispatch runs' \
+    "$scratch/q-section-id.md"
+
+sed '/^## Push run$/d' "$scratch/qualification.md" >"$scratch/q-no-push-heading.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-push-heading.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-push-heading' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no push run' \
+    "$scratch/q-no-push-heading.md"
+
+sed '/^## Dispatch run$/d' "$scratch/qualification.md" >"$scratch/q-no-dispatch-heading.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-no-dispatch-heading.md" && {
+    printf '%s\n' 'Qualification control changed nothing: no-dispatch-heading' >&2; exit 1; }
+expect_qualification_refusal 1 'The qualification record has no dispatch run' \
+    "$scratch/q-no-dispatch-heading.md"
+
+sed 's/^- Event: push$/- Event: none/' "$scratch/qualification.md" \
+    >"$scratch/q-push-no-event.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-push-no-event.md" && {
+    printf '%s\n' 'Qualification control changed nothing: push-no-event' >&2; exit 1; }
+expect_qualification_refusal 1 'The push run does not name the push event' \
+    "$scratch/q-push-no-event.md"
+
+sed 's/^- Event: workflow_dispatch$/- Event: none/' "$scratch/qualification.md" \
+    >"$scratch/q-dispatch-no-event.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-no-event.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-no-event' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run does not name the dispatch event' \
+    "$scratch/q-dispatch-no-event.md"
+
+sed 's/^- Preview: skipped.*/- Preview: ran/' "$scratch/qualification.md" \
+    >"$scratch/q-push-preview-ran.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-push-preview-ran.md" && {
+    printf '%s\n' 'Qualification control changed nothing: push-preview-ran' >&2; exit 1; }
+expect_qualification_refusal 1 'The push run claims the preview ran' \
+    "$scratch/q-push-preview-ran.md"
+
+sed 's/^- Preview: ran$/- Preview: skipped/' "$scratch/qualification.md" \
+    >"$scratch/q-dispatch-preview-skipped.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-preview-skipped.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-preview-skipped' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run claims the preview was skipped' \
+    "$scratch/q-dispatch-preview-skipped.md"
+
+awk '
+    $0 == "## Push run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^- Revision: / {
+        sub(/^- Revision: .*/, "- Revision: fedcba9876543210fedcba9876543210fedcba98") }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-push-revision.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-push-revision.md" && {
+    printf '%s\n' 'Qualification control changed nothing: push-revision' >&2; exit 1; }
+expect_qualification_refusal 1 'The push run does not name the record revision' \
+    "$scratch/q-push-revision.md"
+
+awk '
+    $0 == "## Dispatch run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^- Revision: / {
+        sub(/^- Revision: .*/, "- Revision: fedcba9876543210fedcba9876543210fedcba98") }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-dispatch-revision.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-revision.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-revision' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run does not name the record revision' \
+    "$scratch/q-dispatch-revision.md"
+
+awk '
+    $0 == "## Push run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^\| [^|]+ \| (success|skipped|failure|cancelled) \|/ { next }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-push-no-conclusions.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-push-no-conclusions.md" && {
+    printf '%s\n' 'Qualification control changed nothing: push-no-conclusions' >&2; exit 1; }
+expect_qualification_refusal 1 'The push run has no per-job conclusions' \
+    "$scratch/q-push-no-conclusions.md"
+
+awk '
+    $0 == "## Dispatch run" { inside = 1; print; next }
+    inside && /^## / { inside = 0 }
+    inside && /^\| [^|]+ \| (success|skipped|failure|cancelled) \|/ { next }
+    { print }
+' "$scratch/qualification.md" >"$scratch/q-dispatch-no-conclusions.md"
+cmp -s "$scratch/qualification.md" "$scratch/q-dispatch-no-conclusions.md" && {
+    printf '%s\n' 'Qualification control changed nothing: dispatch-no-conclusions' >&2; exit 1; }
+expect_qualification_refusal 1 'The dispatch run has no per-job conclusions' \
+    "$scratch/q-dispatch-no-conclusions.md"
+
+expect_qualification_refusal 2 'Could not read the qualification record' \
+    "$scratch/absent-qualification.md"
+expect_qualification_refusal 2 'usage: tools/check-qualification-record.sh RECORD'
+
 printf '%s\n' 'Qualification controls passed'
 
 if [ -f .planning/phases/25-hosted-qualification-and-audit-records/25-QUALIFICATION.md ]; then
