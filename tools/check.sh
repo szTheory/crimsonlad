@@ -807,6 +807,164 @@ if [ "$projection_count" -ne 21 ]; then
     printf '%s\n' "Ruleset projection has $projection_count lines, expected 21" >&2
     exit 1
 fi
+
+# One mutation per asserted projection key and one per fail-closed case. Every
+# copy is written under $scratch and guarded by a changed-nothing check, so a
+# mutation that matches nothing fails the gate instead of proving the wrong
+# thing. The tracked ruleset is never edited.
+ruleset_source=.github/rulesets/main.json
+expect_ruleset_shape_refusal() {
+    ruleset_key=$1
+    ruleset_file=$2
+    cmp -s "$ruleset_source" "$ruleset_file" && {
+        printf '%s\n' "Ruleset control changed nothing: $ruleset_file" >&2; exit 1; }
+    expect_ruleset_refusal 1 "The ruleset shape differs: $ruleset_key" \
+        --static "$ruleset_file"
+}
+# Delete a rule object with no parameters, from its opening brace to its close.
+delete_ruleset_rule() {
+    rule=$1
+    out=$2
+    start=$(awk -v want="      \"type\": \"$rule\"" \
+        '$0 == want { print NR - 1; exit }' "$ruleset_source")
+    [ -n "$start" ] || {
+        printf '%s\n' "Ruleset control found no $rule rule" >&2
+        exit 1
+    }
+    end=$(awk -v start="$start" \
+        'NR > start && ($0 == "    }," || $0 == "    }") { print NR; exit }' \
+        "$ruleset_source")
+    [ -n "$end" ] || {
+        printf '%s\n' "Ruleset control found no end of the $rule rule" >&2
+        exit 1
+    }
+    awk -v start="$start" -v end="$end" 'NR < start || NR > end { print }' \
+        "$ruleset_source" >"$out"
+}
+# Remove only the rule's type line, keeping its parameters, so the mutation
+# isolates the rule line and the projection must report "rule".
+delete_ruleset_type() {
+    grep -vF "      \"type\": \"$1\"" "$ruleset_source"
+}
+
+sed 's/^  "name": "main",$/  "name": "other",/' \
+    "$ruleset_source" >"$scratch/ruleset-name.json"
+expect_ruleset_shape_refusal name "$scratch/ruleset-name.json"
+sed 's/^  "target": "branch",$/  "target": "tag",/' \
+    "$ruleset_source" >"$scratch/ruleset-target.json"
+expect_ruleset_shape_refusal target "$scratch/ruleset-target.json"
+sed 's/^  "enforcement": "disabled",$/  "enforcement": "active",/' \
+    "$ruleset_source" >"$scratch/ruleset-enforcement.json"
+expect_ruleset_shape_refusal enforcement "$scratch/ruleset-enforcement.json"
+sed 's|^        "~DEFAULT_BRANCH"$|        "refs/heads/other"|' \
+    "$ruleset_source" >"$scratch/ruleset-include.json"
+expect_ruleset_shape_refusal include "$scratch/ruleset-include.json"
+awk '$0 == "  \"bypass_actors\": []," {
+        print "  \"bypass_actors\": ["
+        print "    {"
+        print "      \"actor_id\": 5,"
+        print "      \"actor_type\": \"User\","
+        print "      \"bypass_mode\": \"always\""
+        print "    }"
+        print "  ],"
+        next
+    }
+    { print }' "$ruleset_source" >"$scratch/ruleset-bypass.json"
+expect_ruleset_shape_refusal bypass_actors "$scratch/ruleset-bypass.json"
+awk '$0 == "          \"squash\"" {
+        print "          \"squash\","
+        print "          \"merge\""
+        next
+    }
+    { print }' "$ruleset_source" >"$scratch/ruleset-merge-methods.json"
+expect_ruleset_shape_refusal pull_request.allowed_merge_methods \
+    "$scratch/ruleset-merge-methods.json"
+sed 's/^        "dismiss_stale_reviews_on_push": true,$/        "dismiss_stale_reviews_on_push": false,/' \
+    "$ruleset_source" >"$scratch/ruleset-stale-reviews.json"
+expect_ruleset_shape_refusal pull_request.dismiss_stale_reviews_on_push \
+    "$scratch/ruleset-stale-reviews.json"
+sed 's/^        "require_code_owner_review": false,$/        "require_code_owner_review": true,/' \
+    "$ruleset_source" >"$scratch/ruleset-code-owner.json"
+expect_ruleset_shape_refusal pull_request.require_code_owner_review \
+    "$scratch/ruleset-code-owner.json"
+sed 's/^        "require_extra_approval_for_unattributed_changes": false,$/        "require_extra_approval_for_unattributed_changes": true,/' \
+    "$ruleset_source" >"$scratch/ruleset-extra-approval.json"
+expect_ruleset_shape_refusal \
+    pull_request.require_extra_approval_for_unattributed_changes \
+    "$scratch/ruleset-extra-approval.json"
+sed 's/^        "require_last_push_approval": false,$/        "require_last_push_approval": true,/' \
+    "$ruleset_source" >"$scratch/ruleset-last-push.json"
+expect_ruleset_shape_refusal pull_request.require_last_push_approval \
+    "$scratch/ruleset-last-push.json"
+sed 's/^        "required_approving_review_count": 0,$/        "required_approving_review_count": 1,/' \
+    "$ruleset_source" >"$scratch/ruleset-review-count.json"
+expect_ruleset_shape_refusal pull_request.required_approving_review_count \
+    "$scratch/ruleset-review-count.json"
+sed 's/^        "required_review_thread_resolution": false$/        "required_review_thread_resolution": true/' \
+    "$ruleset_source" >"$scratch/ruleset-thread-resolution.json"
+expect_ruleset_shape_refusal pull_request.required_review_thread_resolution \
+    "$scratch/ruleset-thread-resolution.json"
+sed 's/^        "strict_required_status_checks_policy": false,$/        "strict_required_status_checks_policy": true,/' \
+    "$ruleset_source" >"$scratch/ruleset-strict.json"
+expect_ruleset_shape_refusal required_status_checks.strict_required_status_checks_policy \
+    "$scratch/ruleset-strict.json"
+sed 's/^            "context": "gate",$/            "context": "other",/' \
+    "$ruleset_source" >"$scratch/ruleset-context.json"
+expect_ruleset_shape_refusal required_status_checks.context \
+    "$scratch/ruleset-context.json"
+sed 's/^            "integration_id": 15368$/            "integration_id": 1/' \
+    "$ruleset_source" >"$scratch/ruleset-integration.json"
+expect_ruleset_shape_refusal required_status_checks.integration_id \
+    "$scratch/ruleset-integration.json"
+delete_ruleset_rule required_linear_history "$scratch/ruleset-no-linear.json"
+expect_ruleset_shape_refusal rule "$scratch/ruleset-no-linear.json"
+delete_ruleset_rule deletion "$scratch/ruleset-no-deletion.json"
+expect_ruleset_shape_refusal rule "$scratch/ruleset-no-deletion.json"
+delete_ruleset_type pull_request >"$scratch/ruleset-no-pull-request.json"
+expect_ruleset_shape_refusal rule "$scratch/ruleset-no-pull-request.json"
+awk '$0 == "      \"exclude\": []" {
+        print "      \"exclude\": ["
+        print "        \"refs/heads/other\""
+        print "      ]"
+        next
+    }
+    { print }' "$ruleset_source" >"$scratch/ruleset-exclude.json"
+expect_ruleset_shape_refusal exclude "$scratch/ruleset-exclude.json"
+delete_ruleset_rule non_fast_forward "$scratch/ruleset-no-fast-forward.json"
+expect_ruleset_shape_refusal rule "$scratch/ruleset-no-fast-forward.json"
+delete_ruleset_type required_status_checks \
+    >"$scratch/ruleset-no-status-checks.json"
+expect_ruleset_shape_refusal rule "$scratch/ruleset-no-status-checks.json"
+
+# The fail-closed paths: an absent, empty or truncated file, a duplicated key
+# and every ambiguous invocation.
+expect_ruleset_refusal 2 'Could not read the ruleset' \
+    --static "$scratch/absent-ruleset.json"
+: >"$scratch/empty-ruleset.json"
+cmp -s "$ruleset_source" "$scratch/empty-ruleset.json" && {
+    printf '%s\n' 'Ruleset control changed nothing: empty' >&2; exit 1; }
+expect_ruleset_refusal 2 'Could not read the ruleset' \
+    --static "$scratch/empty-ruleset.json"
+head -n 5 "$ruleset_source" >"$scratch/truncated-ruleset.json"
+cmp -s "$ruleset_source" "$scratch/truncated-ruleset.json" && {
+    printf '%s\n' 'Ruleset control changed nothing: truncated' >&2; exit 1; }
+expect_ruleset_refusal 2 'The ruleset JSON is not balanced' \
+    --static "$scratch/truncated-ruleset.json"
+awk '/^  "enforcement": "disabled",$/ {
+        print
+        print "  \"enforcement\": \"disabled\","
+        next
+    }
+    { print }' "$ruleset_source" >"$scratch/duplicate-ruleset.json"
+cmp -s "$ruleset_source" "$scratch/duplicate-ruleset.json" && {
+    printf '%s\n' 'Ruleset control changed nothing: duplicate' >&2; exit 1; }
+expect_ruleset_refusal 2 'The ruleset has a duplicate key: enforcement' \
+    --static "$scratch/duplicate-ruleset.json"
+ruleset_usage='usage: tools/check-ruleset.sh --static RULESET | --project RULESET | --compare PROJECTION RULESET | --live OWNER/REPO RULESET'
+expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check"
+expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check" --static
+expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check" --compare "$ruleset_source"
+expect_ruleset_refusal 2 "$ruleset_usage" "$ruleset_check" --live
 printf '%s\n' 'Ruleset controls passed'
 
 # The hosted qualification record is in the ignored planning tree, absent from
