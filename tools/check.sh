@@ -1168,6 +1168,17 @@ cmp -s "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \
 expect_records_refusal 1 'Phase 19 summary names an unknown requirement: *' \
     "$scratch/records-glob-id" "$scratch/records-requirements.md"
 
+# A Complete row whose ID fails the requirement format is refused as a
+# malformed traceability rather than making the summary unsatisfiable.
+awk '{ print }
+    /^\| AA-01 \| Phase 19 \| Complete \|$/ {
+        print "| esde-01 | Phase 19 | Complete |" }' \
+    "$scratch/records-requirements.md" >"$scratch/records-requirements-malformed.md"
+cmp -s "$scratch/records-requirements.md" "$scratch/records-requirements-malformed.md" && {
+    printf '%s\n' 'Records control changed nothing: malformed-complete' >&2; exit 1; }
+expect_records_refusal 1 'The v0.13 traceability has a malformed Complete requirement: esde-01' \
+    "$records_base" "$scratch/records-requirements-malformed.md"
+
 cp -R "$records_base" "$scratch/records-deferred-id"
 sed 's/^requirements-completed: \[AA-01, AA-03\]$/requirements-completed: [AA-01, AA-02, AA-03]/' \
     "$records_base/19-es-de-route-and-archive/19-SUMMARY.md" \

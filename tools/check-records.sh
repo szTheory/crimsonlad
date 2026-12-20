@@ -41,6 +41,22 @@ valid=$(awk -F'|' '
     exit 2
 }
 
+# A Complete row whose ID does not match the requirement format is a malformed
+# traceability, not something a summary could satisfy. Refuse it by name so the
+# record never becomes unsatisfiable.
+malformed=$(awk -F'|' '
+    /^## Traceability/ { inside = 1; next }
+    inside && /^## / { inside = 0 }
+    inside && /^\|/ {
+        id = $2; s = $4
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", id)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+        if (s == "Complete" && id !~ /^[A-Z][A-Z0-9]*-[0-9]+$/) print id
+    }
+' "$requirements")
+[ -z "$malformed" ] ||
+    refuse "The v0.13 traceability has a malformed Complete requirement: $malformed"
+
 expected_for() {
     awk -F'|' -v phase="Phase $1" '
         /^## Traceability/ { inside = 1; next }
@@ -50,7 +66,7 @@ expected_for() {
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", id)
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
-            if (p == phase && s == "Complete") print id
+            if (id ~ /^[A-Z][A-Z0-9]*-[0-9]+$/ && p == phase && s == "Complete") print id
         }
     ' "$requirements" | LC_ALL=C sort
 }
