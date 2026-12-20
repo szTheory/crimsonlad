@@ -26,6 +26,13 @@
   mutation controls and bounded fuzzing for distinct failure classes. Turn
   minimized failures into cheap normal regressions. Measure the actual CI
   critical path before adding caches, parallel jobs or larger matrices.
+- On every CI/CD run or rerun, review job and step timings, queue delays
+  and failure logs during the run and at completion. Look for critical-path
+  bottlenecks, duplicate setup or assertions, low-value tests and cheaper
+  checks that surface specific failures sooner. Before removing or narrowing
+  a check, show where its unique coverage and diagnostics are preserved or
+  why the behavior is obsolete. Make low-risk improvements within scope
+  and record opportunities that require separate scope.
 - Treat media and serialized state as untrusted inputs. Bound memory and guest
   execution, validate before applying changes, and preserve the active
   session on failed loads where the API promises it. Keep host access outside
