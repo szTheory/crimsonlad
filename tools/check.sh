@@ -459,6 +459,78 @@ expect_notes_refusal 2 'Could not read one CORE_VERSION' \
 expect_notes_refusal 2 'usage: tools/check-release-notes.sh SOURCE NOTES' "$notes_check"
 printf '%s\n' 'Release notes controls passed'
 
+# The workflow graph, release wiring and action pins are consistent; each
+# mutation is proven on a scratch copy so the tracked workflows are untouched.
+workflow_check=$(pwd)/tools/check-workflows.sh
+expect_workflow_pass() {
+    status=0
+    "$workflow_check" "$@" >"$scratch/workflow.log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        cat "$scratch/workflow.log" >&2
+        printf '%s\n' "Workflow check exited $status, expected 0" >&2
+        exit 1
+    fi
+}
+expect_workflow_refusal() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$workflow_check" "$@" >"$scratch/workflow.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -qF "$message" "$scratch/workflow.log"; then
+        cat "$scratch/workflow.log" >&2
+        printf '%s\n' "Workflow check exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+expect_workflow_pass .github/workflows/public-history.yml \
+    .github/workflows/release.yml .github/workflows/platforms.yml
+awk '/^  preview:$/ { print; print "    needs: source-gate"; next } { print }' \
+    .github/workflows/public-history.yml >"$scratch/public-history-needs.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-needs.yml" && {
+    printf '%s\n' 'Workflow control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The preview still waits on another job' \
+    "$scratch/public-history-needs.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+sed 's/^    needs: \[source-gate, preview\]$/    needs: [source-gate]/' \
+    .github/workflows/public-history.yml >"$scratch/public-history-upload.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-upload.yml" && {
+    printf '%s\n' 'Upload control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The upload job does not need both gates' \
+    "$scratch/public-history-upload.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+sed 's|@[0-9a-f]\{40\} # v7.0.1|@v7.0.1|' \
+    .github/workflows/public-history.yml >"$scratch/public-history-pin.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-pin.yml" && {
+    printf '%s\n' 'Pin control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'An action pin is not a full SHA with a version comment' \
+    "$scratch/public-history-pin.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+sed 's|@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1|@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2|' \
+    .github/workflows/public-history.yml >"$scratch/public-history-old-sha.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-old-sha.yml" && {
+    printf '%s\n' 'Old-SHA control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'An action pin is not the expected SHA' \
+    "$scratch/public-history-old-sha.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+sed 's|--notes-file "\$GITHUB_WORKSPACE/RELEASE-NOTES.md"|--notes "Linux x86-64 preview. See README.md in the archive."|' \
+    .github/workflows/release.yml >"$scratch/release-notes-inline.yml"
+cmp -s .github/workflows/release.yml "$scratch/release-notes-inline.yml" && {
+    printf '%s\n' 'Release wiring control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The release does not pass the tracked notes file' \
+    .github/workflows/public-history.yml "$scratch/release-notes-inline.yml" \
+    .github/workflows/platforms.yml
+sed 's/^  source-gate:$/  private-paths:/' \
+    .github/workflows/public-history.yml >"$scratch/public-history-old-name.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-old-name.yml" && {
+    printf '%s\n' 'Job-name control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'A workflow still names the old source-gate job' \
+    "$scratch/public-history-old-name.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+expect_workflow_refusal 2 'usage: tools/check-workflows.sh PUBLIC_HISTORY RELEASE PLATFORMS' \
+    "$workflow_check"
+printf '%s\n' 'Workflow controls passed'
+
 # Every shell entry point must parse. A broken script must be refused.
 for script in tools/*.sh; do
     sh -n "$script"
