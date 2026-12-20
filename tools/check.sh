@@ -407,6 +407,58 @@ if versions_agree src/libretro.c "$scratch/other.info" docs/preview.md; then
 fi
 printf '%s\n' 'Version strings agree'
 
+# Release notes are tracked and match CORE_VERSION; each refusal is proven.
+if ! git ls-files --error-unmatch -- RELEASE-NOTES.md >/dev/null 2>&1; then
+    printf '%s\n' 'Release notes are not tracked' >&2
+    exit 1
+fi
+notes_check=$(pwd)/tools/check-release-notes.sh
+expect_notes_pass() {
+    status=0
+    "$notes_check" "$@" >"$scratch/notes.log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        cat "$scratch/notes.log" >&2
+        printf '%s\n' "Release notes check exited $status, expected 0" >&2
+        exit 1
+    fi
+}
+expect_notes_refusal() {
+    want=$1
+    message=$2
+    shift 2
+    status=0
+    "$notes_check" "$@" >"$scratch/notes.log" 2>&1 || status=$?
+    if [ "$status" -ne "$want" ] || ! grep -qF "$message" "$scratch/notes.log"; then
+        cat "$scratch/notes.log" >&2
+        printf '%s\n' "Release notes check exited $status, expected $want: $message" >&2
+        exit 1
+    fi
+}
+expect_notes_pass src/libretro.c RELEASE-NOTES.md
+expect_notes_refusal 2 'Could not read the release notes' \
+    src/libretro.c "$scratch/absent-notes.md"
+: >"$scratch/empty-notes.md"
+expect_notes_refusal 1 'Release notes have no heading' src/libretro.c "$scratch/empty-notes.md"
+version=$(sed -n 's/^#define CORE_VERSION "\(.*\)"$/\1/p' src/libretro.c)
+printf '# CrimsonLad %s\n' "$version" >"$scratch/heading-only.md"
+expect_notes_refusal 1 'Release notes body is empty' src/libretro.c "$scratch/heading-only.md"
+sed 's/^# CrimsonLad .*/# CrimsonLad 0.0.0/' RELEASE-NOTES.md >"$scratch/mismatch-notes.md"
+cmp -s RELEASE-NOTES.md "$scratch/mismatch-notes.md" && {
+    printf '%s\n' 'Release notes control changed nothing' >&2; exit 1; }
+expect_notes_refusal 1 'Release notes heading does not match CORE_VERSION' \
+    src/libretro.c "$scratch/mismatch-notes.md"
+sed 's/^#define CORE_VERSION ".*"$/#define CORE_VERSION "9.9.9"/' src/libretro.c \
+    >"$scratch/other-version.c"
+cmp -s src/libretro.c "$scratch/other-version.c" && {
+    printf '%s\n' 'Core version control changed nothing' >&2; exit 1; }
+expect_notes_refusal 1 'Release notes heading does not match CORE_VERSION' \
+    "$scratch/other-version.c" RELEASE-NOTES.md
+printf '%s\n' 'no version' >"$scratch/no-version.c"
+expect_notes_refusal 2 'Could not read one CORE_VERSION' \
+    "$scratch/no-version.c" RELEASE-NOTES.md
+expect_notes_refusal 2 'usage: tools/check-release-notes.sh SOURCE NOTES' "$notes_check"
+printf '%s\n' 'Release notes controls passed'
+
 # Every shell entry point must parse. A broken script must be refused.
 for script in tools/*.sh; do
     sh -n "$script"
