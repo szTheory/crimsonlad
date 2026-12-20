@@ -612,6 +612,35 @@ sed 's/\[ "\$SOURCE" = success \]/true/' \
 expect_gate_refusal 'The gate does not require the source gate to succeed' \
     "$scratch/public-history-gate-source-true.yml"
 
+# PR-04's five named weakenings each fail the static checker, and each
+# mutation first proves it changed a scratch copy of the tracked workflow.
+awk '/^  pull_request:$/ { print; print "    paths: [docs/**]"; next } { print }' \
+    "$gate_public" >"$scratch/public-history-paths.yml"
+expect_gate_refusal 'The workflow has a paths filter' \
+    "$scratch/public-history-paths.yml"
+sed '/^    if: always()$/d' \
+    "$gate_public" >"$scratch/public-history-gate-always.yml"
+expect_gate_refusal 'The gate does not always run' \
+    "$scratch/public-history-gate-always.yml"
+sed 's/^    needs: \[source-gate, preview, publish-preview, pr-title\]$/    needs: [source-gate, preview, publish-preview]/' \
+    "$gate_public" >"$scratch/public-history-gate-needs.yml"
+expect_gate_refusal 'The gate does not need every job' \
+    "$scratch/public-history-gate-needs.yml"
+awk '/^[[:space:]]*[*][)][[:space:]]*exit 1[[:space:]]*;;[[:space:]]*$/ {
+        print "              pull_request:skipped:skipped:skipped) ;;"
+    }
+    { print }' "$gate_public" >"$scratch/public-history-gate-pr-skipped.yml"
+expect_gate_refusal 'The gate does not accept exactly the event-aware outcomes' \
+    "$scratch/public-history-gate-pr-skipped.yml"
+awk '
+    $0 == "  pr-title:" { inside = 1; next }
+    inside && /^  [A-Za-z0-9_-]+:$/ { inside = 0 }
+    inside { next }
+    { print }
+' "$gate_public" >"$scratch/public-history-no-title.yml"
+expect_gate_refusal 'The workflow has no pr-title job' \
+    "$scratch/public-history-no-title.yml"
+
 # The preview's dispatch guard has both halves, and the staging transport and
 # notes check remain named.
 sed "s| && github.ref == 'refs/heads/main'||" \
