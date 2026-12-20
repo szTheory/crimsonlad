@@ -527,6 +527,116 @@ cmp -s .github/workflows/public-history.yml "$scratch/public-history-old-name.ym
 expect_workflow_refusal 1 'A workflow still names the old source-gate job' \
     "$scratch/public-history-old-name.yml" .github/workflows/release.yml \
     .github/workflows/platforms.yml
+
+# The release graph's gating: the publish job must wait for the source gate and
+# both platform jobs, call the reusable workflows that run them, and download
+# the release-named artifact. Each link is broken on its own.
+sed 's/^    needs: \[request, linux, platforms\]$/    needs: [request, linux]/' \
+    .github/workflows/release.yml >"$scratch/release-publish-needs.yml"
+cmp -s .github/workflows/release.yml "$scratch/release-publish-needs.yml" && {
+    printf '%s\n' 'Publish-needs control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The publish job does not need the source gate and both platform jobs' \
+    .github/workflows/public-history.yml "$scratch/release-publish-needs.yml" \
+    .github/workflows/platforms.yml
+sed 's|uses: \./\.github/workflows/public-history\.yml|uses: ./.github/workflows/platforms.yml|' \
+    .github/workflows/release.yml >"$scratch/release-linux-uses.yml"
+cmp -s .github/workflows/release.yml "$scratch/release-linux-uses.yml" && {
+    printf '%s\n' 'Linux-uses control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The release does not run the Linux source gate' \
+    .github/workflows/public-history.yml "$scratch/release-linux-uses.yml" \
+    .github/workflows/platforms.yml
+sed 's|uses: \./\.github/workflows/platforms\.yml|uses: ./.github/workflows/public-history.yml|' \
+    .github/workflows/release.yml >"$scratch/release-platforms-uses.yml"
+cmp -s .github/workflows/release.yml "$scratch/release-platforms-uses.yml" && {
+    printf '%s\n' 'Platforms-uses control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The release does not run the platform jobs' \
+    .github/workflows/public-history.yml "$scratch/release-platforms-uses.yml" \
+    .github/workflows/platforms.yml
+sed 's/name: crimsonlad-linux-x86_64$/name: crimsonlad-wrong/' \
+    .github/workflows/release.yml >"$scratch/release-download-name.yml"
+cmp -s .github/workflows/release.yml "$scratch/release-download-name.yml" && {
+    printf '%s\n' 'Download-name control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The publish job does not download the release artifact' \
+    .github/workflows/public-history.yml "$scratch/release-download-name.yml" \
+    .github/workflows/platforms.yml
+
+# The gate must accept exactly the paired outcomes and never a bare catch-all.
+sed 's/success:success|skipped:skipped/success:success|failure:skipped/' \
+    .github/workflows/public-history.yml >"$scratch/public-history-gate-arms.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-gate-arms.yml" && {
+    printf '%s\n' 'Gate-arms control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The gate does not accept exactly success:success and skipped:skipped' \
+    "$scratch/public-history-gate-arms.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+sed 's/\*) exit 1 ;;/*) ;;/' \
+    .github/workflows/public-history.yml >"$scratch/public-history-gate-catchall.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-gate-catchall.yml" && {
+    printf '%s\n' 'Gate-catch-all control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The gate accepts a result other than success:success or skipped:skipped' \
+    "$scratch/public-history-gate-catchall.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+
+# The preview's dispatch guard has both halves, and the staging transport and
+# notes check remain named.
+sed "s| && github.ref == 'refs/heads/main'||" \
+    .github/workflows/public-history.yml >"$scratch/public-history-preview-ref.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-preview-ref.yml" && {
+    printf '%s\n' 'Preview-ref control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The preview is no longer limited to main' \
+    "$scratch/public-history-preview-ref.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+awk '
+    /^  publish-preview:$/ { inblock = 1 }
+    inblock && /^  [A-Za-z0-9_-]+:$/ && !/^  publish-preview:$/ { inblock = 0 }
+    inblock && /name: crimsonlad-preview-staging/ {
+        sub(/name: crimsonlad-preview-staging/, "name: crimsonlad-wrong")
+    }
+    { print }
+' .github/workflows/public-history.yml >"$scratch/public-history-publish-download.yml"
+cmp -s .github/workflows/public-history.yml "$scratch/public-history-publish-download.yml" && {
+    printf '%s\n' 'Publish-download control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The upload job does not download the preview staging artifact' \
+    "$scratch/public-history-publish-download.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+sed 's|run: tools/check-release-notes.sh src/libretro.c RELEASE-NOTES.md|run: echo skipped|' \
+    .github/workflows/release.yml >"$scratch/release-no-notes-check.yml"
+cmp -s .github/workflows/release.yml "$scratch/release-no-notes-check.yml" && {
+    printf '%s\n' 'Notes-check control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'The publish job does not check the release notes' \
+    .github/workflows/public-history.yml "$scratch/release-no-notes-check.yml" \
+    .github/workflows/platforms.yml
+
+# A missing, emptied or degraded input fails closed rather than printing
+# "passed"; the platforms graph must keep all four of its jobs.
+expect_workflow_refusal 1 "Could not read a workflow: $scratch/absent-platforms.yml" \
+    .github/workflows/public-history.yml .github/workflows/release.yml \
+    "$scratch/absent-platforms.yml"
+for empty in public-history release platforms; do
+    : >"$scratch/empty-$empty.yml"
+    case $empty in
+        public-history) empty_source=.github/workflows/public-history.yml ;;
+        release) empty_source=.github/workflows/release.yml ;;
+        platforms) empty_source=.github/workflows/platforms.yml ;;
+    esac
+    cmp -s "$empty_source" "$scratch/empty-$empty.yml" && {
+        printf '%s\n' "Empty-input control changed nothing: $empty" >&2; exit 1; }
+done
+expect_workflow_refusal 1 "Could not read a workflow: $scratch/empty-public-history.yml" \
+    "$scratch/empty-public-history.yml" .github/workflows/release.yml \
+    .github/workflows/platforms.yml
+expect_workflow_refusal 1 "Could not read a workflow: $scratch/empty-release.yml" \
+    .github/workflows/public-history.yml "$scratch/empty-release.yml" \
+    .github/workflows/platforms.yml
+expect_workflow_refusal 1 "Could not read a workflow: $scratch/empty-platforms.yml" \
+    .github/workflows/public-history.yml .github/workflows/release.yml \
+    "$scratch/empty-platforms.yml"
+sed '/^  windows:$/d' .github/workflows/platforms.yml >"$scratch/platforms-no-windows.yml"
+cmp -s .github/workflows/platforms.yml "$scratch/platforms-no-windows.yml" && {
+    printf '%s\n' 'Platforms-graph control changed nothing' >&2; exit 1; }
+expect_workflow_refusal 1 'platforms.yml has no windows job' \
+    .github/workflows/public-history.yml .github/workflows/release.yml \
+    "$scratch/platforms-no-windows.yml"
+
 expect_workflow_refusal 2 'usage: tools/check-workflows.sh PUBLIC_HISTORY RELEASE PLATFORMS' \
     "$workflow_check"
 printf '%s\n' 'Workflow controls passed'
